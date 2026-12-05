@@ -1,20 +1,20 @@
 {
   "BTCUSDT": {
-    "veredicto": "ORDEN_LIMITE_PULLBACK",
-    "confianza": 78,
-    "precio_entrada_sugerido": 52982.96,
-    "razonamiento": "Venta corta extendida -15.2% bajo EMA21. Esperar retroceso correctivo a 52982.96 para entrar con mejor R:R.",
-    "timestamp_utc": "2026-12-05T07:26:01+00:00",
+    "veredicto": "EJECUTAR_AHORA",
+    "confianza": 85,
+    "precio_entrada_sugerido": 42428.17,
+    "razonamiento": "Setup de impulso/rebote alcista validado. Entrada activa recomendada.",
+    "timestamp_utc": "2026-12-05T16:37:54+00:00",
     "symbol": "BTCUSDT",
-    "direction": "SHORT",
+    "direction": "LONG",
     "model_used": "local_heuristics"
   },
   "ETHUSDT": {
     "veredicto": "ORDEN_LIMITE_PULLBACK",
     "confianza": 78,
-    "precio_entrada_sugerido": 1569.13,
-    "razonamiento": "Venta corta extendida -10.4% bajo EMA21. Esperar retroceso correctivo a 1569.13 para entrar con mejor R:R.",
-    "timestamp_utc": "2026-12-05T07:26:01+00:00",
+    "precio_entrada_sugerido": 1515.19,
+    "razonamiento": "Venta corta extendida -15.7% bajo EMA21. Esperar retroceso correctivo a 1515.19 para entrar con mejor R:R.",
+    "timestamp_utc": "2026-12-05T16:37:54+00:00",
     "symbol": "ETHUSDT",
     "direction": "SHORT",
     "model_used": "local_heuristics"
@@ -22,9 +22,9 @@
   "SOLUSDT": {
     "veredicto": "ORDEN_LIMITE_PULLBACK",
     "confianza": 78,
-    "precio_entrada_sugerido": 66.23,
-    "razonamiento": "Venta corta extendida -13.0% bajo EMA21. Esperar retroceso correctivo a 66.23 para entrar con mejor R:R.",
-    "timestamp_utc": "2026-12-05T07:26:01+00:00",
+    "precio_entrada_sugerido": 63.66,
+    "razonamiento": "Venta corta extendida -14.8% bajo EMA21. Esperar retroceso correctivo a 63.66 para entrar con mejor R:R.",
+    "timestamp_utc": "2026-12-05T16:37:54+00:00",
     "symbol": "SOLUSDT",
     "direction": "SHORT",
     "model_used": "local_heuristics"
@@ -32,9 +32,9 @@
   "SUIUSDT": {
     "veredicto": "ORDEN_LIMITE_PULLBACK",
     "confianza": 78,
-    "precio_entrada_sugerido": 0.6271,
-    "razonamiento": "Venta corta extendida -9.6% bajo EMA21. Esperar retroceso correctivo a 0.6271 para entrar con mejor R:R.",
-    "timestamp_utc": "2026-12-05T07:26:01+00:00",
+    "precio_entrada_sugerido": 0.6071,
+    "razonamiento": "Venta corta extendida -13.0% bajo EMA21. Esperar retroceso correctivo a 0.6071 para entrar con mejor R:R.",
+    "timestamp_utc": "2026-12-05T16:37:54+00:00",
     "symbol": "SUIUSDT",
     "direction": "SHORT",
     "model_used": "local_heuristics"
