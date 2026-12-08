@@ -1,30 +1,30 @@
 {
   "BTCUSDT": {
     "veredicto": "EJECUTAR_AHORA",
-    "confianza": 85,
-    "precio_entrada_sugerido": 47535.01,
-    "razonamiento": "Setup de impulso/rebote alcista validado. Entrada activa recomendada.",
-    "timestamp_utc": "2026-12-07T11:54:51+00:00",
+    "confianza": 82,
+    "precio_entrada_sugerido": 46887.33,
+    "razonamiento": "Presión bajista confirmada bajo EMA21 con momentum vendedor.",
+    "timestamp_utc": "2026-12-08T01:23:27+00:00",
     "symbol": "BTCUSDT",
-    "direction": "LONG",
+    "direction": "SHORT",
     "model_used": "local_heuristics"
   },
   "ETHUSDT": {
     "veredicto": "EJECUTAR_AHORA",
     "confianza": 82,
-    "precio_entrada_sugerido": 1478.31,
+    "precio_entrada_sugerido": 1434.18,
     "razonamiento": "Presión bajista confirmada bajo EMA21 con momentum vendedor.",
-    "timestamp_utc": "2026-12-07T11:54:51+00:00",
+    "timestamp_utc": "2026-12-08T01:23:27+00:00",
     "symbol": "ETHUSDT",
     "direction": "SHORT",
     "model_used": "local_heuristics"
   },
   "SOLUSDT": {
-    "veredicto": "EJECUTAR_AHORA",
-    "confianza": 82,
-    "precio_entrada_sugerido": 62.28,
-    "razonamiento": "Presión bajista confirmada bajo EMA21 con momentum vendedor.",
-    "timestamp_utc": "2026-12-07T11:54:52+00:00",
+    "veredicto": "ORDEN_LIMITE_PULLBACK",
+    "confianza": 78,
+    "precio_entrada_sugerido": 61.18,
+    "razonamiento": "Venta corta extendida -3.8% bajo EMA21. Esperar retroceso correctivo a 61.18 para entrar con mejor R:R.",
+    "timestamp_utc": "2026-12-08T01:23:28+00:00",
     "symbol": "SOLUSDT",
     "direction": "SHORT",
     "model_used": "local_heuristics"
@@ -32,9 +32,9 @@
   "SUIUSDT": {
     "veredicto": "EJECUTAR_AHORA",
     "confianza": 82,
-    "precio_entrada_sugerido": 0.5926,
+    "precio_entrada_sugerido": 0.5883,
     "razonamiento": "Presión bajista confirmada bajo EMA21 con momentum vendedor.",
-    "timestamp_utc": "2026-12-07T11:54:52+00:00",
+    "timestamp_utc": "2026-12-08T01:23:28+00:00",
     "symbol": "SUIUSDT",
     "direction": "SHORT",
     "model_used": "local_heuristics"
