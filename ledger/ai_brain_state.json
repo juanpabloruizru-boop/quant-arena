@@ -2,9 +2,9 @@
   "BTCUSDT": {
     "veredicto": "EJECUTAR_AHORA",
     "confianza": 82,
-    "precio_entrada_sugerido": 46957.96,
+    "precio_entrada_sugerido": 46707.23,
     "razonamiento": "Presión bajista confirmada bajo EMA21 con momentum vendedor.",
-    "timestamp_utc": "2026-12-11T04:34:35+00:00",
+    "timestamp_utc": "2026-12-11T21:30:25+00:00",
     "symbol": "BTCUSDT",
     "direction": "SHORT",
     "model_used": "local_heuristics"
@@ -12,9 +12,9 @@
   "ETHUSDT": {
     "veredicto": "EJECUTAR_AHORA",
     "confianza": 82,
-    "precio_entrada_sugerido": 1458.94,
+    "precio_entrada_sugerido": 1443.11,
     "razonamiento": "Presión bajista confirmada bajo EMA21 con momentum vendedor.",
-    "timestamp_utc": "2026-12-11T04:34:35+00:00",
+    "timestamp_utc": "2026-12-11T21:30:25+00:00",
     "symbol": "ETHUSDT",
     "direction": "SHORT",
     "model_used": "local_heuristics"
@@ -22,9 +22,9 @@
   "SOLUSDT": {
     "veredicto": "ORDEN_LIMITE_PULLBACK",
     "confianza": 78,
-    "precio_entrada_sugerido": 59.97,
-    "razonamiento": "Venta corta extendida -3.1% bajo EMA21. Esperar retroceso correctivo a 59.97 para entrar con mejor R:R.",
-    "timestamp_utc": "2026-12-11T04:34:35+00:00",
+    "precio_entrada_sugerido": 58.92,
+    "razonamiento": "Venta corta extendida -4.1% bajo EMA21. Esperar retroceso correctivo a 58.92 para entrar con mejor R:R.",
+    "timestamp_utc": "2026-12-11T21:30:25+00:00",
     "symbol": "SOLUSDT",
     "direction": "SHORT",
     "model_used": "local_heuristics"
@@ -32,9 +32,9 @@
   "SUIUSDT": {
     "veredicto": "EJECUTAR_AHORA",
     "confianza": 82,
-    "precio_entrada_sugerido": 0.579,
+    "precio_entrada_sugerido": 0.5759,
     "razonamiento": "Presión bajista confirmada bajo EMA21 con momentum vendedor.",
-    "timestamp_utc": "2026-12-11T04:34:35+00:00",
+    "timestamp_utc": "2026-12-11T21:30:25+00:00",
     "symbol": "SUIUSDT",
     "direction": "SHORT",
     "model_used": "local_heuristics"
