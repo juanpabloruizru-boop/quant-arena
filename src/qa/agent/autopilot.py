@@ -1661,7 +1661,13 @@ def gestionar_y_ejecutar(
             )
 
     # 5. GESTIONAR Y EVALUAR CARTERA SPOT (SECCIÓN 2)
-    spot_plans = evaluar_y_gestionar_spot(root, live_klines, prices, capital_total)
+    spot_plans = evaluar_y_gestionar_spot(
+        root,
+        live_klines,
+        prices,
+        capital_total,
+        news_items=news_headlines,
+    )
     kronos_multi = evaluate_kronos_multi_horizon(live_klines, UNIVERSO, horizon=6)
 
     return {

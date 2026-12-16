@@ -485,6 +485,69 @@ def evaluar_setup_con_ia(
     )
 
     # 3. Lista de modelos con fallback en cascada
+    parsed, last_error, chosen_model = _request_gemini_json(
+        api_key=api_key,
+        configured_model=configured_model,
+        user_prompt=user_prompt,
+    )
+    if parsed is not None and chosen_model is not None:
+        verd = str(parsed.get("veredicto", "ORDEN_LIMITE_PULLBACK")).upper().strip()
+        if verd not in ("EJECUTAR_AHORA", "ORDEN_LIMITE_PULLBACK", "VETAR_TRAMPA"):
+            verd = "ORDEN_LIMITE_PULLBACK"
+
+        conf = max(0, min(100, int(parsed.get("confianza", 75))))
+        tier = normalize_conviction_tier(parsed.get("conviction_tier"), conf)
+
+        nd_sugg = 2 if current_price > 10 else 4
+        raw_sugg = parsed.get("precio_entrada_sugerido")
+        sugg_px: float | None = None
+        if raw_sugg is not None:
+            try:
+                val_sugg = float(raw_sugg)
+                if val_sugg > 0:
+                    sugg_px = round(val_sugg, nd_sugg)
+            except (TypeError, ValueError):
+                sugg_px = None
+
+        razon = str(parsed.get("razonamiento", "")).strip()[:240]
+        if not razon:
+            razon = f"Estructura técnica validada por {chosen_model}."
+
+        chosen_result: dict[str, Any] = {
+            "veredicto": verd,
+            "conviction_tier": tier,
+            "confianza": conf,
+            "precio_entrada_sugerido": sugg_px,
+            "razonamiento": razon,
+            "timestamp_utc": datetime.now(UTC).isoformat(timespec="seconds"),
+            "symbol": symbol,
+            "direction": direction,
+            "timeframe": tf_u,
+            "model_used": chosen_model,
+        }
+    else:
+        # Fallback a heurística cuantitativa local
+        chosen_result = _local_heuristics_verdict(
+            symbol, direction, current_price, indicators, swing_high, swing_low, btc_macro_bullish
+        )
+        chosen_result["timeframe"] = tf_u
+        chosen_result["conviction_tier"] = normalize_conviction_tier(
+            chosen_result.get("conviction_tier"), int(chosen_result.get("confianza") or 75)
+        )
+        chosen_result["fallback_note"] = f"Fallback activo tras: {last_error}"
+
+    # 4. Guardar en caché con clave compuesta y retornar
+    cache[cache_key] = chosen_result
+    save_brain_state(cache, root_path)
+    return chosen_result
+
+
+def _request_gemini_json(
+    api_key: str,
+    configured_model: str,
+    user_prompt: str,
+) -> tuple[dict[str, Any] | None, str | None, str | None]:
+    """Ejecuta petición JSON estructurada contra Gemini con cascada de modelos fallback."""
     model_chain: list[str] = []
     if configured_model not in model_chain:
         model_chain.append(configured_model)
@@ -493,8 +556,6 @@ def evaluar_setup_con_ia(
             model_chain.append(fm)
 
     last_error: str | None = None
-    chosen_result: dict[str, Any] | None = None
-
     for model in model_chain:
         endpoint_url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -521,53 +582,13 @@ def evaluar_setup_con_ia(
                                 flags=re.MULTILINE,
                             )
                             parsed = json.loads(clean_json)
-
-                            verd = str(
-                                parsed.get("veredicto", "ORDEN_LIMITE_PULLBACK")
-                            ).upper().strip()
-                            if verd not in (
-                                "EJECUTAR_AHORA",
-                                "ORDEN_LIMITE_PULLBACK",
-                                "VETAR_TRAMPA",
-                            ):
-                                verd = "ORDEN_LIMITE_PULLBACK"
-
-                            conf = int(parsed.get("confianza", 75))
-                            conf = max(0, min(100, conf))
-                            tier = normalize_conviction_tier(parsed.get("conviction_tier"), conf)
-
-                            nd_sugg = 2 if current_price > 10 else 4
-                            raw_sugg = parsed.get("precio_entrada_sugerido")
-                            sugg_px: float | None = None
-                            if raw_sugg is not None:
-                                try:
-                                    val_sugg = float(raw_sugg)
-                                    if val_sugg > 0:
-                                        sugg_px = round(val_sugg, nd_sugg)
-                                except (TypeError, ValueError):
-                                    sugg_px = None
-
-                            razon = str(parsed.get("razonamiento", "")).strip()[:240]
-                            if not razon:
-                                razon = f"Estructura técnica validada por {model}."
-
-                            chosen_result = {
-                                "veredicto": verd,
-                                "conviction_tier": tier,
-                                "confianza": conf,
-                                "precio_entrada_sugerido": sugg_px,
-                                "razonamiento": razon,
-                                "timestamp_utc": datetime.now(UTC).isoformat(timespec="seconds"),
-                                "symbol": symbol,
-                                "direction": direction,
-                                "timeframe": tf_u,
-                                "model_used": model,
-                            }
-                            break
+                            if isinstance(parsed, dict):
+                                return parsed, None, model
                 elif resp.status_code in (404, 429, 503):
                     last_error = f"HTTP {resp.status_code} ({model})"
                     if resp.status_code in (429, 503):
                         import time
+
                         time.sleep(1.0)
                     continue
                 else:
@@ -575,19 +596,327 @@ def evaluar_setup_con_ia(
         except Exception as e:
             last_error = f"Excepción ({model}): {e}"
             continue
+    return None, last_error, None
 
-    if not chosen_result:
-        # Fallback a heurística cuantitativa local
-        chosen_result = _local_heuristics_verdict(
-            symbol, direction, current_price, indicators, swing_high, swing_low, btc_macro_bullish
-        )
-        chosen_result["timeframe"] = tf_u
-        chosen_result["conviction_tier"] = normalize_conviction_tier(
-            chosen_result.get("conviction_tier"), int(chosen_result.get("confianza") or 75)
-        )
-        chosen_result["fallback_note"] = f"Fallback activo tras: {last_error}"
 
-    # 4. Guardar en caché con clave compuesta y retornar
-    cache[cache_key] = chosen_result
+def _compute_spot_indicators_fallback(klines_spot: Any, px: float) -> dict[str, float]:
+    """Calcula SMA200, RSI(14) y ATR(14) mínimos si no fueron provistos en `indicators`."""
+    sma200 = px
+    rsi14 = 50.0
+    atr14 = px * 0.03
+    if klines_spot is None or getattr(klines_spot, "empty", True):
+        return {"sma200": sma200, "rsi14": rsi14, "atr14": atr14}
+    try:
+        closes = klines_spot["close"].astype(float)
+        if len(closes) >= 2:
+            w200 = min(200, len(closes))
+            sma200 = float(closes.rolling(w200).mean().iloc[-1])
+        if len(closes) >= 15:
+            diff = closes.diff()
+            gain = diff.clip(lower=0.0).rolling(14).mean().iloc[-1]
+            loss = (-diff.clip(upper=0.0)).rolling(14).mean().iloc[-1]
+            if float(loss) > 0:
+                rs = float(gain) / float(loss)
+                rsi14 = 100.0 - (100.0 / (1.0 + rs))
+            elif float(gain) > 0:
+                rsi14 = 99.0
+        if "high" in klines_spot.columns and "low" in klines_spot.columns and len(closes) >= 14:
+            highs = klines_spot["high"].astype(float)
+            lows = klines_spot["low"].astype(float)
+            tr = (highs - lows).abs()
+            atr14 = float(tr.rolling(14).mean().iloc[-1])
+    except Exception:
+        pass
+    return {"sma200": sma200, "rsi14": rsi14, "atr14": atr14}
+
+
+def _local_spot_heuristics_verdict(
+    symbol: str,
+    px: float,
+    buy_zone_low: float,
+    buy_zone_high: float,
+    sl_spot: float,
+    indicators: dict[str, Any] | None = None,
+    tranches_bought: int = 0,
+    timeframe: str = "1d",
+) -> dict[str, Any]:
+    """Heurística cuantitativa determinista de respaldo para compras Spot multi-tramo."""
+    ind = indicators or {}
+    rsi = float(ind.get("rsi") or ind.get("rsi14") or 50.0)
+    sma200 = float(ind.get("sma200") or px)
+    sym_u = symbol.strip().upper()
+    tf_u = (timeframe or "1d").strip().upper()
+    tranche_idx = int(tranches_bought) + 1
+    ts_now = datetime.now(UTC).isoformat(timespec="seconds")
+
+    if sl_spot > 0 and px <= sl_spot:
+        return {
+            "veredicto": "VETAR_TRAMPA",
+            "conviction_tier": "MAXIMA",
+            "confianza": 90,
+            "razonamiento": "Precio por debajo de sl_spot; entrada vetada por disciplina.",
+            "timestamp_utc": ts_now,
+            "symbol": sym_u,
+            "timeframe": tf_u,
+            "tranche": tranche_idx,
+            "model_used": "local_heuristics",
+        }
+
+    if px > buy_zone_high * 1.001 or rsi > 70.0:
+        return {
+            "veredicto": "ESPERAR_MEJOR_ZONA",
+            "conviction_tier": "BAJA",
+            "confianza": 55,
+            "razonamiento": (
+                f"Precio o RSI ({rsi:.1f}) sobreextendido respecto a zona de compra."
+            )[:240],
+            "timestamp_utc": ts_now,
+            "symbol": sym_u,
+            "timeframe": tf_u,
+            "tranche": tranche_idx,
+            "model_used": "local_heuristics",
+        }
+
+    if px <= buy_zone_low:
+        conf = 88 if (rsi <= 42.0 or px <= sma200) else 80
+    else:
+        zone_span = max(1e-9, buy_zone_high - buy_zone_low)
+        depth = (buy_zone_high - px) / zone_span
+        if depth >= 0.65:
+            conf = 80 if rsi <= 45.0 else 75
+        elif depth >= 0.25:
+            conf = 68
+        else:
+            conf = 62 if rsi <= 45.0 else 55
+
+    tier = derive_conviction_tier(conf)
+    return {
+        "veredicto": "COMPRAR_TRAMO",
+        "conviction_tier": tier,
+        "confianza": conf,
+        "razonamiento": (
+            f"Acumulación Spot tramo {tranche_idx} validada en zona fija "
+            f"(convicción {tier}, RSI {rsi:.1f})."
+        )[:240],
+        "timestamp_utc": ts_now,
+        "symbol": sym_u,
+        "timeframe": tf_u,
+        "tranche": tranche_idx,
+        "model_used": "local_heuristics",
+    }
+
+
+def evaluar_spot_con_ia(
+    symbol: str,
+    timeframe: str,
+    px: float,
+    buy_zone_low: float,
+    buy_zone_high: float,
+    sl_spot: float,
+    tp1: float,
+    tp2: float,
+    tp3: float,
+    budget_usd: float,
+    invested_usd: float = 0.0,
+    avg_entry_price: float = 0.0,
+    tranches_bought: int = 0,
+    max_tranches: int = 3,
+    indicators: dict[str, Any] | None = None,
+    klines_spot: Any | None = None,
+    news_headlines: list[Any] | None = None,
+    kronos_forecast: dict[str, Any] | None = None,
+    timesfm_forecast: dict[str, Any] | None = None,
+    timesfm_context: dict[str, Any] | str | None = None,
+    root: Path | None = None,
+    force_refresh: bool = False,
+) -> dict[str, Any]:
+    """Evalúa un tramo de compra Spot a largo plazo con Gemini CIO (caché SPOT|SYM|TF|TRANCHE_N)."""
+    root_path = root or get_root()
+    cache = load_brain_state(root_path)
+    sym_u = symbol.strip().upper()
+    tf_u = (timeframe or "1d").strip().upper()
+    tranche_idx = int(tranches_bought) + 1
+    cache_key = f"SPOT|{sym_u}|{tf_u}|TRANCHE_{tranche_idx}"
+
+    cached_raw = cache.get(cache_key)
+    cached: dict[str, Any] | None = cached_raw if isinstance(cached_raw, dict) else None
+    if not force_refresh and cached and _is_cache_fresh(cached):
+        out_cached = dict(cached)
+        conf_c = int(out_cached.get("confianza") or 70)
+        out_cached["conviction_tier"] = normalize_conviction_tier(
+            out_cached.get("conviction_tier"), conf_c
+        )
+        return out_cached
+
+    base_ind = _compute_spot_indicators_fallback(klines_spot, px)
+    ind_merged: dict[str, Any] = {**base_ind, **(indicators or {})}
+
+    api_key, configured_model = get_gemini_config()
+    if not api_key:
+        verdict = _local_spot_heuristics_verdict(
+            symbol=sym_u,
+            px=px,
+            buy_zone_low=buy_zone_low,
+            buy_zone_high=buy_zone_high,
+            sl_spot=sl_spot,
+            indicators=ind_merged,
+            tranches_bought=tranches_bought,
+            timeframe=tf_u,
+        )
+        cache[cache_key] = verdict
+        save_brain_state(cache, root_path)
+        return verdict
+
+    from qa.agent.skills_engine import load_recent_lessons
+
+    spot_horizon = 8 if tf_u == "1W" else 14
+    candles_summary = format_recent_candles(klines_spot, max_candles=15)
+    news_titles = [str(getattr(n, "title", n)) for n in (news_headlines or [])[:5]]
+    news_text = (
+        "\n".join(f"- {t}" for t in news_titles)
+        if news_titles
+        else "Sin noticias de impacto reciente."
+    )
+    past_lessons = load_recent_lessons(root_path, limit=5)
+    lessons_txt = (
+        "\n".join(f"- {les}" for les in past_lessons)
+        if past_lessons
+        else "Sin lecciones registradas aún."
+    )
+
+    if (
+        kronos_forecast is None
+        and klines_spot is not None
+        and not getattr(klines_spot, "empty", True)
+    ):
+        from qa.agent.kronos_oracle import predict_kline_horizon
+
+        kronos_forecast = predict_kline_horizon(
+            klines_spot, symbol=sym_u, timeframe=tf_u.lower(), horizon=spot_horizon
+        )
+
+    if kronos_forecast:
+        k_verd = kronos_forecast.get("kronos_verdict", "KRONOS_NEUTRAL")
+        k_prob = float(kronos_forecast.get("bullish_prob", 50.0))
+        k_ret = float(kronos_forecast.get("expected_return_pct", 0.0))
+        k_high = kronos_forecast.get("forecast_high", px)
+        k_low = kronos_forecast.get("forecast_low", px)
+        k_conf = kronos_forecast.get("confidence_score", 50)
+        kronos_txt = (
+            f"Veredicto Kronos ({spot_horizon} velas {tf_u}): {k_verd} | "
+            f"Prob. Alcista: {k_prob:.1f}% | Retorno Esperado: {k_ret:+.2f}% | "
+            f"Banda [P20..P80]: [{k_low}, {k_high}] | Convergencia: {k_conf}/100"
+        )
+    else:
+        kronos_txt = "Sin proyección disponible del Oráculo Kronos."
+
+    if isinstance(timesfm_context, dict):
+        ensemble_txt = str(
+            timesfm_context.get("summary_text")
+            or f"Estado Ensamble: {timesfm_context.get('ensemble_status', 'KRONOS_ONLY')}"
+        )
+    elif isinstance(timesfm_context, str) and timesfm_context.strip():
+        ensemble_txt = timesfm_context.strip()
+    elif (
+        isinstance(timesfm_forecast, dict)
+        and str(timesfm_forecast.get("status", "")).upper() == "OK"
+    ):
+        p10 = float(timesfm_forecast.get("p10_price") or 0.0)
+        p20 = float(timesfm_forecast.get("p20_min_price") or p10)
+        p50 = float(timesfm_forecast.get("p50_price") or 0.0)
+        p80 = float(timesfm_forecast.get("p80_max_price") or 0.0)
+        p90 = float(timesfm_forecast.get("p90_price") or 0.0)
+        cone_w = float(timesfm_forecast.get("cone_width_pct") or 0.0)
+        t_risk = sl_spot > 0 and p20 <= sl_spot * 1.005
+        ensemble_txt = (
+            f"TimesFM 2.5 Largo Plazo ({spot_horizon} velas {tf_u}): "
+            f"P10/P20/P50/P80/P90=[{p10}, {p20}, {p50}, {p80}, {p90}] | "
+            f"Ancho Cono: {cone_w:.2f}% | tail_risk={t_risk}"
+        )
+    else:
+        ensemble_txt = "TimesFM 2.5 no disponible para este horizonte."
+
+    sma200 = float(ind_merged.get("sma200") or px)
+    rsi14 = float(ind_merged.get("rsi") or ind_merged.get("rsi14") or 50.0)
+    atr14 = float(ind_merged.get("atr14") or px * 0.03)
+    rem_budget = max(0.0, float(budget_usd) - float(invested_usd))
+    nd = 4 if px < 10 else 2
+
+    schema_json = (
+        '{\n'
+        '  "veredicto": "COMPRAR_TRAMO" | "ESPERAR_MEJOR_ZONA" | "VETAR_TRAMPA",\n'
+        '  "conviction_tier": "BAJA" | "MEDIA" | "ALTA" | "MAXIMA",\n'
+        '  "confianza": 0-100,\n'
+        '  "razonamiento": "Explicación directa en español (máx 240 caracteres)."\n'
+        '}'
+    )
+    user_prompt = (
+        "Eres el Director de Inversiones (CIO) de Cartera Spot de largo plazo "
+        "(1D / 1W, 1x sin apalancamiento). Decides el despliegue escalonado en hasta "
+        "3 tramos integrando: zona fija de compra, indicadores (SMA200, RSI, ATR), "
+        "velas recientes, pronóstico Kronos, cono de volatilidad y riesgo de cola de "
+        "TimesFM 2.5 (usar TimesFM ÚNICAMENTE para evaluar peligro de SL y amplitud "
+        "de volatilidad, NO como sesgo direccional), noticias RSS y TraderMemory. "
+        "Responde exclusivamente en JSON:\n"
+        f"{schema_json}\n\n"
+        "--- ESTADO DEL PLAN SPOT ---\n"
+        f"Activo: {sym_u} | Temporalidad: {tf_u} | "
+        f"Tramo Candidato: {tranche_idx}/{max_tranches}\n"
+        f"Precio Actual: ${px:,.{nd}f} | "
+        f"Zona Fija Compra: [${buy_zone_low:,.{nd}f} .. ${buy_zone_high:,.{nd}f}]\n"
+        f"SL Spot: ${sl_spot:,.{nd}f} | TP1: ${tp1:,.{nd}f} | "
+        f"TP2: ${tp2:,.{nd}f} | TP3: ${tp3:,.{nd}f}\n"
+        f"Presupuesto Total: ${budget_usd:,.2f} USD | Invertido: ${invested_usd:,.2f} USD | "
+        f"Disponible: ${rem_budget:,.2f} USD\n"
+        f"Precio Promedio Actual: ${avg_entry_price:,.{nd}f} | "
+        f"Tramos Comprados: {tranches_bought}/{max_tranches}\n\n"
+        "--- INDICADORES TÉCNICOS ---\n"
+        f"SMA200: {sma200:.{nd}f} | RSI(14): {rsi14:.1f} | ATR(14): {atr14:.{nd}f}\n\n"
+        f"--- ÚLTIMAS VELAS ({tf_u}) ---\n{candles_summary}\n\n"
+        f"--- TITULARES RSS ---\n{news_text}\n\n"
+        f"--- TRADER MEMORY ---\n{lessons_txt}\n\n"
+        f"--- ORÁCULO KRONOS ({spot_horizon} VELAS) ---\n{kronos_txt}\n\n"
+        f"--- CONO DE VOLATILIDAD TIMESFM 2.5 ({spot_horizon} VELAS) ---\n{ensemble_txt}"
+    )
+
+    parsed, last_error, chosen_model = _request_gemini_json(
+        api_key=api_key,
+        configured_model=configured_model,
+        user_prompt=user_prompt,
+    )
+    if parsed is not None and chosen_model is not None:
+        verd = str(parsed.get("veredicto", "ESPERAR_MEJOR_ZONA")).upper().strip()
+        if verd not in ("COMPRAR_TRAMO", "ESPERAR_MEJOR_ZONA", "VETAR_TRAMPA"):
+            verd = "ESPERAR_MEJOR_ZONA"
+        conf = max(0, min(100, int(parsed.get("confianza", 70))))
+        tier = normalize_conviction_tier(parsed.get("conviction_tier"), conf)
+        razon = str(parsed.get("razonamiento", "")).strip()[:240]
+        if not razon:
+            razon = f"Despliegue Spot evaluado por {chosen_model}."
+        result: dict[str, Any] = {
+            "veredicto": verd,
+            "conviction_tier": tier,
+            "confianza": conf,
+            "razonamiento": razon,
+            "timestamp_utc": datetime.now(UTC).isoformat(timespec="seconds"),
+            "symbol": sym_u,
+            "timeframe": tf_u,
+            "tranche": tranche_idx,
+            "model_used": chosen_model,
+        }
+    else:
+        result = _local_spot_heuristics_verdict(
+            symbol=sym_u,
+            px=px,
+            buy_zone_low=buy_zone_low,
+            buy_zone_high=buy_zone_high,
+            sl_spot=sl_spot,
+            indicators=ind_merged,
+            tranches_bought=tranches_bought,
+            timeframe=tf_u,
+        )
+        result["fallback_note"] = f"Fallback activo tras: {last_error}"
+
+    cache[cache_key] = result
     save_brain_state(cache, root_path)
-    return chosen_result
+    return result

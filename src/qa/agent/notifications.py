@@ -404,6 +404,30 @@ def notify_event(event_type: str, data: dict[str, Any]) -> None:
             f"• <b>Stop Loss Blindado:</b> ${new_sl:,.{nd}f}"
         )
 
+    elif event_type == "SPOT_TRANCHE_BUY":
+        title = "🛒 Compra Escalonada Spot (CIO)"
+        asset = str(data.get("asset", "")).upper()
+        tf = str(data.get("timeframe", "1D")).upper()
+        tranche = int(data.get("tranche", 1))
+        max_t = int(data.get("max_tranches", 3))
+        tranche_usd = float(data.get("tranche_usd", 0.0))
+        invested_usd = float(data.get("invested_usd", 0.0))
+        budget_usd = float(data.get("budget_usd", 0.0))
+        buy_px = float(data.get("buy_price", 0.0))
+        avg_px = float(data.get("avg_entry_price", 0.0))
+        sl_px = float(data.get("sl", 0.0))
+        tier = str(data.get("conviction_tier") or "MEDIA").upper()
+        ref_px = avg_px if avg_px > 0 else buy_px
+        nd = 4 if (0 < ref_px < 10) else 2
+        msg = (
+            f"<b>🛒 SPOT TRAMO {tranche}/{max_t} EJECUTADO: {asset} ({tf})</b>\n\n"
+            f"• <b>Precio Compra Tramo:</b> ${buy_px:,.{nd}f}\n"
+            f"• <b>Monto Tramo:</b> ${tranche_usd:,.2f} USD "
+            f"(Invertido: ${invested_usd:,.2f} / ${budget_usd:,.2f} USD)\n"
+            f"• <b>Nuevo Precio Promedio:</b> ${avg_px:,.{nd}f}\n"
+            f"• <b>Stop Loss Spot:</b> ${sl_px:,.{nd}f} | <b>Convicción CIO:</b> {tier}"
+        )
+
     elif event_type == "PYRAMID_EXECUTED":
         title = "🚀 Piramidación Protectora Ejecutada (+25%)"
         asset = data.get("asset", "")

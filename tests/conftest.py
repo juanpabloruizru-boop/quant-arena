@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Generator
 from pathlib import Path
 
@@ -31,3 +32,21 @@ def _protect_env_file_during_tests() -> Generator[None, None, None]:
 def _disable_real_timesfm_weights_in_pytest(monkeypatch: pytest.MonkeyPatch) -> None:
     """Evita descargas de HuggingFace o inferencia real PyTorch en pytest salvo mock explícito."""
     monkeypatch.setattr("qa.agent.timesfm_oracle._load_timesfm_model", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_default_ledger_in_pytest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Redirige rutas por defecto de notificaciones/IA/TimesFM fuera de ledger/ real."""
+    isolated_root = tmp_path / "_isolated_ledger"
+
+    def _safe_root() -> Path:
+        env = os.environ.get("QA_ROOT")
+        if env:
+            return Path(env).resolve()
+        return isolated_root
+
+    monkeypatch.setattr("qa.agent.notifications.get_root", _safe_root)
+    monkeypatch.setattr("qa.agent.brain.get_root", _safe_root)
+    monkeypatch.setattr("qa.agent.timesfm_oracle.get_root", _safe_root)

@@ -24,8 +24,133 @@ from typing import Any
 
 import numpy as np
 
+from qa.agent.brain import evaluar_spot_con_ia
 from qa.agent.chain import append_chained, read_records, verify_chain_file
+from qa.agent.geometry import get_last_closed_candle_ts, is_new_closed_candle
+from qa.agent.kronos_oracle import combine_kronos_timesfm, predict_kline_horizon
 from qa.agent.notifications import notify_event
+from qa.agent.timesfm_oracle import predict_timesfm_horizon, should_hard_veto_tail_risk
+
+_SPOT_TRANCHE_ALLOC_BY_TIER: dict[str, float] = {
+    "BAJA": 0.20,
+    "MEDIA": 0.35,
+    "ALTA": 0.50,
+    "MAXIMA": 0.60,
+}
+
+
+def _compute_spot_tranche_usd(
+    budget_usd: float,
+    invested_usd: float,
+    tranches_bought: int,
+    max_tranches: int,
+    conviction_tier: Any,
+) -> float:
+    """Asigna monto del tramo Spot según conviction_tier evitando polvo residual."""
+    rem_budget = max(0.0, float(budget_usd) - float(invested_usd))
+    if rem_budget <= 0.0:
+        return 0.0
+    tier_u = str(conviction_tier or "MEDIA").strip().upper()
+    pct = _SPOT_TRANCHE_ALLOC_BY_TIER.get(tier_u, 0.35)
+    desired = min(rem_budget, round(float(budget_usd) * pct, 2))
+    dust_floor = max(15.0, 0.10 * float(budget_usd))
+    if (int(tranches_bought) + 1) >= int(max_tranches) or (rem_budget - desired) < dust_floor:
+        return round(rem_budget, 2)
+    return round(desired, 2)
+
+
+def _extract_spot_indicators(
+    df_plan: Any, z_metrics: dict[str, Any], px: float
+) -> dict[str, float]:
+    """Extrae SMA200, RSI(14) y ATR(14) causales para contextualizar a Gemini CIO Spot."""
+    sma200 = float(px)
+    rsi14 = 50.0
+    atr14 = float(z_metrics.get("atr_1d") or px * 0.03)
+    if df_plan is None or getattr(df_plan, "empty", True):
+        return {"sma200": sma200, "rsi14": rsi14, "atr14": atr14}
+    try:
+        closes = df_plan["close"].astype(float)
+        if len(closes) >= 2:
+            w200 = min(200, len(closes))
+            sma200 = float(closes.rolling(w200).mean().iloc[-1])
+        if len(closes) >= 15:
+            diff = closes.diff()
+            gain = diff.clip(lower=0.0).rolling(14).mean().iloc[-1]
+            loss = (-diff.clip(upper=0.0)).rolling(14).mean().iloc[-1]
+            if float(loss) > 0:
+                rs = float(gain) / float(loss)
+                rsi14 = round(100.0 - (100.0 / (1.0 + rs)), 2)
+            elif float(gain) > 0:
+                rsi14 = 99.0
+    except Exception:
+        pass
+    return {"sma200": sma200, "rsi14": rsi14, "atr14": atr14}
+
+
+def _evaluate_spot_tranche_cio(
+    root: Path,
+    sym: str,
+    tf_plan: str,
+    spot_horizon: int,
+    df_plan: Any,
+    px: float,
+    b_low: float,
+    b_high: float,
+    sl_spot: float,
+    tp1: float,
+    tp2: float,
+    tp3: float,
+    budget_usd: float,
+    invested_usd: float,
+    avg_entry: float,
+    tranches_bought: int,
+    max_tranches: int,
+    z_metrics: dict[str, Any],
+    news_items: list[Any] | None,
+) -> tuple[bool, str, dict[str, Any] | None]:
+    """Evalúa Kronos + TimesFM largo plazo (TAIL_P20_BUF_05) + Gemini CIO para un tramo Spot."""
+    kronos_fc = predict_kline_horizon(
+        df_plan, symbol=sym, timeframe=tf_plan, horizon=spot_horizon
+    )
+    timesfm_fc = predict_timesfm_horizon(
+        df_plan, symbol=sym, timeframe=tf_plan, horizon=spot_horizon, root=root
+    )
+    ensemble_ctx = combine_kronos_timesfm(
+        kronos_fc, timesfm_fc, direction="LONG", entry_price=px, sl_price=sl_spot
+    )
+    tail_veto, tail_reason = should_hard_veto_tail_risk(
+        timesfm_fc, direction="LONG", entry_price=px, sl_price=sl_spot
+    )
+    if tail_veto:
+        return False, tail_reason, None
+
+    ind = _extract_spot_indicators(df_plan, z_metrics, px)
+    ai_res = evaluar_spot_con_ia(
+        symbol=sym,
+        timeframe=tf_plan,
+        px=px,
+        buy_zone_low=b_low,
+        buy_zone_high=b_high,
+        sl_spot=sl_spot,
+        tp1=tp1,
+        tp2=tp2,
+        tp3=tp3,
+        budget_usd=budget_usd,
+        invested_usd=invested_usd,
+        avg_entry_price=avg_entry,
+        tranches_bought=tranches_bought,
+        max_tranches=max_tranches,
+        indicators=ind,
+        klines_spot=df_plan,
+        news_headlines=news_items,
+        kronos_forecast=kronos_fc,
+        timesfm_forecast=timesfm_fc,
+        timesfm_context=ensemble_ctx,
+        root=root,
+    )
+    if str(ai_res.get("veredicto") or "").upper() != "COMPRAR_TRAMO":
+        return False, f"CIO:{ai_res.get('veredicto')}", ai_res
+    return True, "OK", ai_res
 
 
 def _spot_log_path(root: Path) -> Path:
@@ -245,6 +370,13 @@ def create_spot_plan(
         "timeframe": timeframe.lower(),
         "horizon_label": horizon_label,
         "allocated_usd": float(allocated_usd),
+        "budget_usd": float(allocated_usd),
+        "invested_usd": 0.0,
+        "qty_total": 0.0,
+        "tranches_bought": 0,
+        "max_tranches": 3,
+        "last_tranche_candle_ts": "",
+        "conviction_tier": "",
         "buy_zone_low": float(buy_zone_low),
         "buy_zone_high": float(buy_zone_high),
         "buy_ref_price": float(buy_ref_price),
@@ -299,6 +431,7 @@ def evaluar_y_gestionar_spot(
     live_klines: dict[str, dict[str, Any]],
     live_prices: dict[str, float],
     capital_total: float = 1000.0,
+    news_items: list[Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Evalúa la cartera Spot de QUANT-ARENA M6.5.
 
@@ -424,8 +557,31 @@ def evaluar_y_gestionar_spot(
         b_high = float(p.get("buy_zone_high", z_metrics["buy_zone_max"]))
         b_ref = float(p.get("buy_ref_price", px))
         alloc = float(p.get("allocated_usd", 100.0))
+        budget_usd = float(p.get("budget_usd") or alloc)
         status = p.get("status", "PENDING_BUY")
-        entry_exec = p.get("entry_executed_price")
+        entry_exec = p.get("entry_executed_price") or p.get("entry_price")
+
+        tf_plan = str(p.get("timeframe") or "1d").strip().lower()
+        spot_horizon = 8 if tf_plan == "1w" else 14
+        tf_hours = 168 if tf_plan == "1w" else 24
+        df_plan = frames.get(tf_plan)
+        if df_plan is None or getattr(df_plan, "empty", True):
+            df_plan = frames.get("1d") if frames.get("1d") is not None else frames.get("4h")
+
+        is_legacy_bought = bool(p.get("bought_at")) and (
+            p.get("tranches_bought") is None and p.get("invested_usd") is None
+        )
+        if is_legacy_bought:
+            invested_usd = budget_usd
+            tranches_bought = 3
+            tmp_ref = float(entry_exec) if (entry_exec and float(entry_exec) > 0) else b_ref
+            qty_total = (invested_usd / tmp_ref) if tmp_ref > 0 else 0.0
+        else:
+            invested_usd = float(p.get("invested_usd") or 0.0)
+            tranches_bought = int(p.get("tranches_bought") or 0)
+            qty_total = float(p.get("qty_total") or 0.0)
+        max_tranches = int(p.get("max_tranches") or 3)
+        remaining_budget_usd = max(0.0, round(budget_usd - invested_usd, 2))
 
         # 3 Precios Objetivo Cuantitativos
         tp1 = float(p.get("tp1_zone_low") or z_metrics["tp1"])
@@ -462,7 +618,7 @@ def evaluar_y_gestionar_spot(
             or bool(p.get("sl_hit"))
         )
 
-        # Comprobar entrada en zona de compra razonable o gestión de posición activa
+        # Comprobar entrada en zona de compra razonable (Tramo 1) o gestión de posición activa
         if is_pending:
             if sl_spot > 0 and px <= sl_spot:
                 updates["status"] = "⛔ INVALIDADA BAJO SL"
@@ -472,51 +628,107 @@ def evaluar_y_gestionar_spot(
                 status = "⛔ INVALIDADA BAJO SL"
                 is_closed = True
             elif px <= b_high:
-                entry_exec = px
-                updates["status"] = "🟢 COMPRADA EN CARTERA SPOT"
-                updates["entry_executed_price"] = px
-                updates["bought_at"] = now_utc_str
-                updates["remaining_frac"] = 1.0
-                updates["remaining_usd"] = round(alloc, 2)
-                updates["realized_pnl_usd"] = 0.0
-                updates["sl_hit"] = False
-                updates["is_closed"] = False
-                rem_frac = 1.0
-                note = f"Entrada ejecutada dentro de zona fija @ {px:.4f}"
-                status = "🟢 COMPRADA EN CARTERA SPOT"
-                pending_event = (
-                    "ORDER_OPEN",
-                    {
-                        "id": p["id"],
-                        "asset": sym,
-                        "kind": "spot",
-                        "timeframe": p.get("timeframe", "1d"),
-                        "leverage": "1x",
-                        "entry_price": px,
-                        "sl": sl_spot,
-                        "tp1": tp1,
-                        "tp2": tp2,
-                        "tp3": tp3,
-                        "risk_usd": round(alloc * max(0.0, (px - sl_spot) / px), 2),
-                        "size_usd": round(alloc, 2),
-                        "margin_usd": round(alloc, 2),
-                        "entry_mode": "INSTANTE",
-                        "thesis": str(p.get("thesis") or note),
-                        "tag": "SPOT_M65",
-                    },
+                approved, pause_reason, ai_res = _evaluate_spot_tranche_cio(
+                    root=root,
+                    sym=sym,
+                    tf_plan=tf_plan,
+                    spot_horizon=spot_horizon,
+                    df_plan=df_plan,
+                    px=px,
+                    b_low=b_low,
+                    b_high=b_high,
+                    sl_spot=sl_spot,
+                    tp1=tp1,
+                    tp2=tp2,
+                    tp3=tp3,
+                    budget_usd=budget_usd,
+                    invested_usd=0.0,
+                    avg_entry=0.0,
+                    tranches_bought=0,
+                    max_tranches=max_tranches,
+                    z_metrics=z_metrics,
+                    news_items=news_items,
                 )
-            else:
+                if approved and ai_res is not None:
+                    tier = str(ai_res.get("conviction_tier") or "MEDIA").upper()
+                    tranche_usd = _compute_spot_tranche_usd(
+                        budget_usd=budget_usd,
+                        invested_usd=0.0,
+                        tranches_bought=0,
+                        max_tranches=max_tranches,
+                        conviction_tier=tier,
+                    )
+                    if tranche_usd > 0:
+                        add_qty = tranche_usd / px
+                        candle_ts = get_last_closed_candle_ts(df_plan)
+                        entry_exec = px
+                        invested_usd = tranche_usd
+                        qty_total = add_qty
+                        tranches_bought = 1
+                        rem_frac = 1.0
+                        updates["status"] = "🟢 COMPRADA EN CARTERA SPOT"
+                        updates["budget_usd"] = budget_usd
+                        updates["invested_usd"] = tranche_usd
+                        updates["qty_total"] = round(add_qty, 8)
+                        updates["entry_price"] = px
+                        updates["entry_executed_price"] = px
+                        updates["tranches_bought"] = 1
+                        updates["max_tranches"] = max_tranches
+                        updates["last_tranche_candle_ts"] = candle_ts
+                        updates["conviction_tier"] = tier
+                        updates["bought_at"] = now_utc_str
+                        updates["remaining_frac"] = 1.0
+                        updates["remaining_usd"] = round(tranche_usd, 2)
+                        updates["realized_pnl_usd"] = 0.0
+                        updates["sl_hit"] = False
+                        updates["is_closed"] = False
+                        note = (
+                            f"Tramo 1/{max_tranches} ({tier}) ejecutado en zona fija @ {px:.4f} "
+                            f"(${tranche_usd:.2f} / ${budget_usd:.2f} USD)"
+                        )
+                        status = "🟢 COMPRADA EN CARTERA SPOT"
+                        pending_event = (
+                            "ORDER_OPEN",
+                            {
+                                "id": p["id"],
+                                "asset": sym,
+                                "kind": "spot",
+                                "timeframe": tf_plan,
+                                "leverage": "1x",
+                                "entry_price": px,
+                                "sl": sl_spot,
+                                "tp1": tp1,
+                                "tp2": tp2,
+                                "tp3": tp3,
+                                "risk_usd": round(
+                                    tranche_usd * max(0.0, (px - sl_spot) / px), 2
+                                ),
+                                "size_usd": round(tranche_usd, 2),
+                                "margin_usd": round(tranche_usd, 2),
+                                "entry_mode": "INSTANTE",
+                                "thesis": str(p.get("thesis") or note),
+                                "ai_reasoning": ai_res.get("razonamiento"),
+                                "ai_verdict": f"COMPRAR_TRAMO ({tier})",
+                                "tag": "SPOT_M65",
+                            },
+                        )
+                else:
+                    p["spot_pause_reason"] = pause_reason
+                    if ai_res is not None:
+                        p["spot_ai_verdict"] = ai_res
+            elif status != "🎯 ESPERANDO EN ZONA DE COMPRA FIJA":
                 updates["status"] = "🎯 ESPERANDO EN ZONA DE COMPRA FIJA"
                 status = "🎯 ESPERANDO EN ZONA DE COMPRA FIJA"
         elif not is_closed:
             exec_ref = float(entry_exec) if (entry_exec and float(entry_exec) > 0) else b_ref
+            base_inv = invested_usd if invested_usd > 0 else budget_usd
             low_since = _min_low_since_entry(frames, p.get("bought_at"))
             effective_low = min(px, low_since) if low_since is not None else px
 
             # 1. Evaluar Stop Loss Spot contra precio vivo y mínimo intravela posterior a compra
             if sl_spot > 0 and effective_low <= sl_spot:
                 exit_px = min(px, sl_spot)
-                pnl_sl = alloc * rem_frac * (exit_px / exec_ref - 1.0) if exec_ref > 0 else 0.0
+                pnl_sl = base_inv * rem_frac * (exit_px / exec_ref - 1.0) if exec_ref > 0 else 0.0
                 total_realized = round(realized_acc + pnl_sl, 2)
                 updates["status"] = "🛡️ CERRADA POR STOP LOSS"
                 updates["sl_hit"] = True
@@ -540,14 +752,16 @@ def evaluar_y_gestionar_spot(
                         "tag": "SPOT_SL",
                         "exit_price": exit_px,
                         "pnl_neto_usd": total_realized,
-                        "pnl_pct": round((total_realized / alloc) * 100.0, 2) if alloc > 0 else 0.0,
+                        "pnl_pct": round((total_realized / base_inv) * 100.0, 2)
+                        if base_inv > 0
+                        else 0.0,
                         "r_multiplo": None,
                         "note": note,
                     },
                 )
             # 2. Verificar progresión de TPs sin repetir TPs ya alcanzados
             elif px >= tp3 and not p.get("tp3_hit"):
-                pnl_tp3 = alloc * rem_frac * (px / exec_ref - 1.0) if exec_ref > 0 else 0.0
+                pnl_tp3 = base_inv * rem_frac * (px / exec_ref - 1.0) if exec_ref > 0 else 0.0
                 total_realized = round(realized_acc + pnl_tp3, 2)
                 updates["status"] = "🏆 CERRADA EN TP3 (Ciclo 100% Completado)"
                 updates["tp1_hit"] = True
@@ -570,7 +784,9 @@ def evaluar_y_gestionar_spot(
                         "tag": "SPOT_TP3",
                         "exit_price": px,
                         "pnl_neto_usd": total_realized,
-                        "pnl_pct": round((total_realized / alloc) * 100.0, 2) if alloc > 0 else 0.0,
+                        "pnl_pct": round((total_realized / base_inv) * 100.0, 2)
+                        if base_inv > 0
+                        else 0.0,
                         "r_multiplo": None,
                         "note": note,
                     },
@@ -578,13 +794,13 @@ def evaluar_y_gestionar_spot(
             elif px >= tp2 and not p.get("tp2_hit"):
                 sold_frac = min(rem_frac, 0.40 if p.get("tp1_hit") else 0.70)
                 new_rem_frac = round(max(0.0, rem_frac - sold_frac), 4)
-                pnl_tp2 = alloc * sold_frac * (px / exec_ref - 1.0) if exec_ref > 0 else 0.0
+                pnl_tp2 = base_inv * sold_frac * (px / exec_ref - 1.0) if exec_ref > 0 else 0.0
                 total_realized = round(realized_acc + pnl_tp2, 2)
                 updates["status"] = "🚀 TP2 ALCANZADO (40% vendido - 70% total)"
                 updates["tp1_hit"] = True
                 updates["tp2_hit"] = True
                 updates["remaining_frac"] = new_rem_frac
-                updates["remaining_usd"] = round(alloc * new_rem_frac, 2)
+                updates["remaining_usd"] = round(base_inv * new_rem_frac, 2)
                 updates["realized_pnl_usd"] = total_realized
                 note = f"TP2 de ciclo alcanzado @ {px:.4f}. 40% adicional asegurado."
                 status = "🚀 TP2 ALCANZADO (40% vendido - 70% total)"
@@ -596,7 +812,9 @@ def evaluar_y_gestionar_spot(
                         "tag": "SPOT_TP2_PARTIAL",
                         "exit_price": px,
                         "pnl_neto_usd": round(pnl_tp2, 2),
-                        "pnl_pct": round((pnl_tp2 / alloc) * 100.0, 2) if alloc > 0 else 0.0,
+                        "pnl_pct": round((pnl_tp2 / base_inv) * 100.0, 2)
+                        if base_inv > 0
+                        else 0.0,
                         "r_multiplo": None,
                         "note": note,
                     },
@@ -604,13 +822,13 @@ def evaluar_y_gestionar_spot(
             elif px >= tp1 and not p.get("tp1_hit"):
                 sold_frac = min(rem_frac, 0.30)
                 new_rem_frac = round(max(0.0, rem_frac - sold_frac), 4)
-                pnl_tp1 = alloc * sold_frac * (px / exec_ref - 1.0) if exec_ref > 0 else 0.0
+                pnl_tp1 = base_inv * sold_frac * (px / exec_ref - 1.0) if exec_ref > 0 else 0.0
                 new_sl = max(sl_spot, exec_ref)
                 updates["status"] = "💰 TP1 ALCANZADO (30% vendido - Base recuperada)"
                 updates["tp1_hit"] = True
                 updates["sl_spot"] = new_sl
                 updates["remaining_frac"] = new_rem_frac
-                updates["remaining_usd"] = round(alloc * new_rem_frac, 2)
+                updates["remaining_usd"] = round(base_inv * new_rem_frac, 2)
                 updates["realized_pnl_usd"] = round(realized_acc + pnl_tp1, 2)
                 note = f"TP1 alcanzado @ {px:.4f}. 30% asegurado y SL subido a Break-Even."
                 status = "💰 TP1 ALCANZADO (30% vendido - Base recuperada)"
@@ -625,6 +843,102 @@ def evaluar_y_gestionar_spot(
                         "remaining_size_usd": updates["remaining_usd"],
                     },
                 )
+            # 3. Tramos 2 y 3 (promediado inteligente en cartera abierta antes de TP1)
+            elif (
+                not is_legacy_bought
+                and not p.get("tp1_hit")
+                and 1 <= tranches_bought < max_tranches
+                and remaining_budget_usd > 0
+                and exec_ref > 0
+                and px <= b_high
+                and px <= exec_ref * 0.96
+                and (sl_spot <= 0 or px > sl_spot)
+            ):
+                is_new_candle, candle_ts = is_new_closed_candle(
+                    df_plan,
+                    {
+                        "last_added_candle_ts": p.get("last_tranche_candle_ts"),
+                        "ts_utc": p.get("bought_at"),
+                    },
+                    tf_hours=tf_hours,
+                )
+                if is_new_candle:
+                    approved, pause_reason, ai_res = _evaluate_spot_tranche_cio(
+                        root=root,
+                        sym=sym,
+                        tf_plan=tf_plan,
+                        spot_horizon=spot_horizon,
+                        df_plan=df_plan,
+                        px=px,
+                        b_low=b_low,
+                        b_high=b_high,
+                        sl_spot=sl_spot,
+                        tp1=tp1,
+                        tp2=tp2,
+                        tp3=tp3,
+                        budget_usd=budget_usd,
+                        invested_usd=invested_usd,
+                        avg_entry=exec_ref,
+                        tranches_bought=tranches_bought,
+                        max_tranches=max_tranches,
+                        z_metrics=z_metrics,
+                        news_items=news_items,
+                    )
+                    if approved and ai_res is not None:
+                        tier = str(ai_res.get("conviction_tier") or "MEDIA").upper()
+                        tranche_usd = _compute_spot_tranche_usd(
+                            budget_usd=budget_usd,
+                            invested_usd=invested_usd,
+                            tranches_bought=tranches_bought,
+                            max_tranches=max_tranches,
+                            conviction_tier=tier,
+                        )
+                        if tranche_usd > 0:
+                            old_qty = qty_total if qty_total > 0 else (invested_usd / exec_ref)
+                            add_qty = tranche_usd / px
+                            new_qty = old_qty + add_qty
+                            new_invested = round(invested_usd + tranche_usd, 2)
+                            nd_px = 4 if px < 10 else 2
+                            new_avg_entry = round(new_invested / new_qty, nd_px)
+                            new_tranches = tranches_bought + 1
+                            entry_exec = new_avg_entry
+                            invested_usd = new_invested
+                            qty_total = new_qty
+                            tranches_bought = new_tranches
+                            base_inv = new_invested
+                            updates["invested_usd"] = new_invested
+                            updates["qty_total"] = round(new_qty, 8)
+                            updates["entry_price"] = new_avg_entry
+                            updates["entry_executed_price"] = new_avg_entry
+                            updates["tranches_bought"] = new_tranches
+                            updates["last_tranche_candle_ts"] = candle_ts
+                            updates["conviction_tier"] = tier
+                            updates["remaining_usd"] = round(new_invested * rem_frac, 2)
+                            note = (
+                                f"Tramo {new_tranches}/{max_tranches} ({tier}) @ {px:.4f}: "
+                                f"+${tranche_usd:.2f} USD | Promedio: {new_avg_entry:.4f}"
+                            )
+                            pending_event = (
+                                "SPOT_TRANCHE_BUY",
+                                {
+                                    "id": p["id"],
+                                    "asset": sym,
+                                    "timeframe": tf_plan,
+                                    "tranche": new_tranches,
+                                    "max_tranches": max_tranches,
+                                    "tranche_usd": round(tranche_usd, 2),
+                                    "invested_usd": new_invested,
+                                    "budget_usd": budget_usd,
+                                    "buy_price": px,
+                                    "avg_entry_price": new_avg_entry,
+                                    "sl": sl_spot,
+                                    "conviction_tier": tier,
+                                },
+                            )
+                    else:
+                        p["spot_pause_reason"] = pause_reason
+                        if ai_res is not None:
+                            p["spot_ai_verdict"] = ai_res
 
         if updates:
             update_spot_plan(root, p["id"], updates, note=note)
@@ -632,10 +946,13 @@ def evaluar_y_gestionar_spot(
         if pending_event is not None:
             notify_event(pending_event[0], pending_event[1])
 
-        # Cálculo de PnL en vivo (realizado parcial + flotante sobre remanente)
+        # Cálculo de PnL en vivo (realizado parcial + flotante sobre capital invertido)
+        inv_for_pnl = float(p.get("invested_usd") or (budget_usd if is_legacy_bought else 0.0))
+        if inv_for_pnl <= 0:
+            inv_for_pnl = budget_usd
         if is_closed:
             pnl_usd = round(float(p.get("realized_pnl_usd") or 0.0), 2)
-            pnl_pct = round((pnl_usd / alloc) * 100.0, 2) if alloc > 0 else 0.0
+            pnl_pct = round((pnl_usd / inv_for_pnl) * 100.0, 2) if inv_for_pnl > 0 else 0.0
         elif entry_exec and float(entry_exec) > 0 and (
             "COMPRADA" in status or "TP1" in status or "TP2" in status
         ):
@@ -643,9 +960,9 @@ def evaluar_y_gestionar_spot(
                 float(p["remaining_frac"]) if p.get("remaining_frac") is not None else rem_frac
             )
             realized_now = float(p.get("realized_pnl_usd") or 0.0)
-            floating_usd = alloc * rem_now * (px / float(entry_exec) - 1.0)
+            floating_usd = inv_for_pnl * rem_now * (px / float(entry_exec) - 1.0)
             pnl_usd = round(realized_now + floating_usd, 2)
-            pnl_pct = round((pnl_usd / alloc) * 100.0, 2) if alloc > 0 else 0.0
+            pnl_pct = round((pnl_usd / inv_for_pnl) * 100.0, 2) if inv_for_pnl > 0 else 0.0
         else:
             pnl_pct = 0.0
             pnl_usd = 0.0
