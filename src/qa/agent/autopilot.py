@@ -1103,9 +1103,8 @@ def gestionar_y_ejecutar(
                     or "agotamiento" in r_low
                 ):
                     continue
-            elif direction == "LONG":
-                if ai_verdict_tipo == "VETAR_TRAMPA":
-                    continue
+            elif direction == "LONG" and ai_verdict_tipo == "VETAR_TRAMPA":
+                continue
 
             model_lbl = ai_eval.get("model_used", "Gemini")
 
