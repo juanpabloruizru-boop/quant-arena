@@ -44,6 +44,7 @@ IDX_Q90 = 9
 
 _MODEL_INSTANCE: Any = None
 _MODEL_CHECKPOINT: str | None = None
+_MODEL_DEVICE: str = "unavailable"
 
 
 def is_timesfm_enabled() -> bool:
@@ -52,16 +53,28 @@ def is_timesfm_enabled() -> bool:
     return raw not in {"0", "false", "no", "off"}
 
 
+def get_timesfm_device() -> str:
+    """Retorna el dispositivo activo ('cuda', 'cpu' o 'unavailable')."""
+    if _MODEL_DEVICE in ("cuda", "cpu"):
+        return _MODEL_DEVICE
+    try:
+        torch_mod = importlib.import_module("torch")
+        return "cuda" if bool(torch_mod.cuda.is_available()) else "cpu"
+    except Exception:
+        return "unavailable"
+
+
 def reset_timesfm_cache() -> None:
     """Reinicia el singleton en memoria (útil para tests unitarios)."""
-    global _MODEL_INSTANCE, _MODEL_CHECKPOINT
+    global _MODEL_INSTANCE, _MODEL_CHECKPOINT, _MODEL_DEVICE
     _MODEL_INSTANCE = None
     _MODEL_CHECKPOINT = None
+    _MODEL_DEVICE = "unavailable"
 
 
 def _load_timesfm_model() -> Any | None:
     """Carga y compila TimesFM 2.5 de forma perezosa; retorna None si falta timesfm/torch."""
-    global _MODEL_INSTANCE, _MODEL_CHECKPOINT
+    global _MODEL_INSTANCE, _MODEL_CHECKPOINT, _MODEL_DEVICE
     if not is_timesfm_enabled():
         return None
     checkpoint = os.environ.get("QA_TIMESFM_CHECKPOINT", DEFAULT_TIMESFM_CHECKPOINT).strip()
@@ -69,9 +82,14 @@ def _load_timesfm_model() -> Any | None:
         return _MODEL_INSTANCE
     try:
         timesfm_mod = importlib.import_module("timesfm")
-        importlib.import_module("torch")
+        torch_mod = importlib.import_module("torch")
+        use_cuda = bool(torch_mod.cuda.is_available())
+        _MODEL_DEVICE = "cuda" if use_cuda else "cpu"
         cls = timesfm_mod.TimesFM_2p5_200M_torch
         model = cls.from_pretrained(checkpoint)
+        if use_cuda and hasattr(model, "model") and hasattr(model.model, "to"):
+            with contextlib.suppress(Exception):
+                model.model.to("cuda")
         cfg = timesfm_mod.ForecastConfig(
             max_context=MAX_CONTEXT_BARS,
             max_horizon=MAX_HORIZON_BARS,
@@ -294,6 +312,8 @@ def predict_timesfm_horizon(
         "p50_price": p50_price,
         "p80_max_price": p80_max_price,
         "p90_price": p90_price,
+        "p10_end_price": round(p10_end, nd),
+        "p90_end_price": round(p90_end, nd),
         "median_return_pct": median_return_pct,
         "cone_width_pct": cone_width_pct,
         "skew_ratio": skew_ratio,
