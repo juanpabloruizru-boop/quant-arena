@@ -641,31 +641,47 @@ JS = """
   document.addEventListener('focusout', hide);
   addEventListener('scroll', hide, {passive: true});
 
-  /* frescura de datos en vivo */
+  /* frescura de datos cloud cron */
   const age = $('#age');
   if (age) {
-    age.textContent = '🟢 Datos en vivo (Tiempo Real)';
+    age.innerHTML = "<span class='dot live'></span>☁️ Cloud Cron (Cada 30 min · :03 / :33 UTC)";
     age.classList.remove('stale');
   }
 
-  /* Contador visual regresivo de 30 segundos (00:30) y auto-recarga continua */
-  let secLeft = 30;
+  /* Contador visual regresivo sincronizado al cron cloud (:08 / :38 UTC) */
+  const nextCloudTargetMs = () => {
+    const now = new Date();
+    const min = now.getUTCMinutes();
+    let target = new Date(now.getTime());
+    if (min < 8) {
+      target.setUTCHours(now.getUTCHours(), 8, 0, 0);
+    } else if (min < 38) {
+      target.setUTCHours(now.getUTCHours(), 38, 0, 0);
+    } else {
+      target.setUTCHours(now.getUTCHours() + 1, 8, 0, 0);
+    }
+    while ((target.getTime() - now.getTime()) < 60000) {
+      target = new Date(target.getTime() + 1800000);
+    }
+    return target.getTime();
+  };
+  const targetMs = nextCloudTargetMs();
   const cdEl = $('#countdown');
+  let reloaded = false;
   const tickCd = () => {
+    const secLeft = Math.max(0, Math.ceil((targetMs - Date.now()) / 1000));
     if (cdEl) {
-      const s = Math.max(0, secLeft);
-      const mm = String(Math.floor(s / 60)).padStart(2, '0');
-      const ss = String(s % 60).padStart(2, '0');
+      const mm = String(Math.floor(secLeft / 60)).padStart(2, '0');
+      const ss = String(secLeft % 60).padStart(2, '0');
       cdEl.textContent = mm + ':' + ss;
     }
-    if (secLeft <= 0) {
+    if (secLeft <= 0 && !reloaded) {
+      reloaded = true;
       location.reload();
-    } else {
-      secLeft--;
     }
   };
+  tickCd();
   setInterval(tickCd, 1000);
-  setTimeout(() => { location.reload(); }, 30000);
 
   /* atajos: "/" busca · 1-5 cambian de vista */
   document.addEventListener('keydown', e => {
@@ -1034,8 +1050,8 @@ def _header(
     p.append(
         "<div class='sub-line'>"
         f"<span class='pill'><span class='dot live'></span>Generado {_esc(now_txt)}</span>"
-        f"<span class='pill' id='sync-timer'>⏱️ Refresco: <b class='mono' id='countdown'>00:30</b></span>"
-        "<span class='pill' id='age' style='color:var(--ok);border-color:rgba(25,240,163,.3);background:rgba(25,240,163,.08);'><span class='dot live'></span>🟢 Datos en vivo (Tiempo Real)</span>"
+        "<span class='pill' id='sync-timer'>⏱️ Próximo ciclo: <b class='mono' id='countdown'>--:--</b></span>"
+        "<span class='pill' id='age' style='color:var(--ok);border-color:rgba(25,240,163,.3);background:rgba(25,240,163,.08);'><span class='dot live'></span>☁️ Cloud Cron (Cada 30 min · :03 / :33 UTC)</span>"
         f"<span class='pill'>Termómetro macro · <b>{_esc(termometro)}</b></span>"
         f"<span class='pill'>git {_esc(str(meta.get('git_sha', '?'))[:7])}</span>"
         "<span class='pill'>paper trading · cero dinero real</span>"
@@ -2715,7 +2731,7 @@ def _render_clean_active_trades_table(
             "<div class='empty-icon'>🌱</div>"
             "<div class='empty-title'>Sin operaciones abiertas en este momento</div>"
             "<div class='empty-desc'>La IA está analizando los gráficos en tiempo real y protegiendo tu capital. "
-            "Próximo escaneo automático en 30 segundos.</div>"
+            "Próximo escaneo automático en el siguiente ciclo cloud (cada 30 min · :03 / :33 UTC).</div>"
             "</div>"
         ]
 
@@ -3683,7 +3699,7 @@ def render_dashboard(
     p.append(
         "<meta name='viewport' content='width=device-width,initial-scale=1'>"
         "<meta name='color-scheme' content='dark'>"
-        "<meta http-equiv='refresh' content='30'>"
+        "<meta http-equiv='refresh' content='1800'>"
     )
     p.append(f"<title>QUANT-ARENA v2 · Centro de mando</title><style>{CSS}</style></head><body data-view='all'>")
     p.extend(_header(states, capital, spot_plans, spark_data or {}, meta, termometro, now, sniper_data=sniper_data))

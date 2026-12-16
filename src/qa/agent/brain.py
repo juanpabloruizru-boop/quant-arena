@@ -5,7 +5,7 @@ Utiliza el modelo Google Gemini a través de la API REST nativa de Google AI Stu
 usando httpx síncrono con timeout de 15 segundos y formato JSON estructurado.
 Implementa fallback automático ante errores 429/404/503 y un sistema de caché de
 15 minutos por activo en ledger/ai_brain_state.json para preservar cuotas y agilizar
-el bucle operativo de 30 segundos.
+el ciclo operativo cloud de 30 minutos.
 """
 
 from __future__ import annotations
