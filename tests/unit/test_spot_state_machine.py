@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -57,8 +59,16 @@ def _seed_spot_plan(root: Path) -> dict[str, object]:
     )
 
 
-def test_spot_full_progression_buy_tp1_tp2_tp3_without_repeating_tp1(tmp_path: Path) -> None:
-    """Secuencia completa: compra -> TP1 -> TP2 -> TP3 sin re-ejecutar TP1."""
+def test_spot_full_progression_buy_tp1_tp2_tp3_without_repeating_tp1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Secuencia completa: compra -> TP1 -> TP2 -> TP3 sin re-ejecutar TP1 y notificando."""
+    events: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(
+        "qa.agent.spot.notify_event",
+        lambda ev, data: events.append((ev, dict(data))),
+        raising=False,
+    )
     plan = _seed_spot_plan(tmp_path)
     pid = str(plan["id"])
     kl = _spot_klines(100.0)
@@ -94,10 +104,14 @@ def test_spot_full_progression_buy_tp1_tp2_tp3_without_repeating_tp1(tmp_path: P
     evaluar_y_gestionar_spot(tmp_path, kl, {"BTCUSDT": 200.0})
     p = next(x for x in load_spot_plans(tmp_path) if x["id"] == pid)
     assert p["tp3_hit"] is True
+    assert p["is_closed"] is True
     assert "CERRADA" in p["status"]
     assert p["remaining_frac"] == pytest.approx(0.0)
     # +260.0 + 300 * (200/100 - 1) = +260 + 300 = +560.0 USD realizado
     assert p["realized_pnl_usd"] == pytest.approx(560.0)
+    assert [ev for ev, _ in events] == ["ORDER_OPEN", "TP1_PARTIAL", "TRADE_CLOSED", "TRADE_CLOSED"]
+    assert events[2][1]["tag"] == "SPOT_TP2_PARTIAL"
+    assert events[3][1]["tag"] == "SPOT_TP3"
 
 
 def test_spot_stop_loss_closes_remaining_position_after_tp1(tmp_path: Path) -> None:
@@ -123,3 +137,79 @@ def test_spot_stop_loss_closes_remaining_position_after_tp1(tmp_path: Path) -> N
     assert p["remaining_frac"] == pytest.approx(0.0)
     # +60.0 (TP1) + 700 * (95/100 - 1) = 60 - 35 = +25.0 USD
     assert p["realized_pnl_usd"] == pytest.approx(25.0)
+
+
+def test_spot_skips_buy_when_price_at_or_below_sl(tmp_path: Path) -> None:
+    """Guarda de entrada: si px <= sl_spot aunque px <= buy_zone_high, NO compra."""
+    plan = _seed_spot_plan(tmp_path)
+    pid = str(plan["id"])
+    kl = _spot_klines(80.0)
+
+    evaluar_y_gestionar_spot(tmp_path, kl, {"BTCUSDT": 80.0})
+    p = next(x for x in load_spot_plans(tmp_path) if x["id"] == pid)
+    assert p.get("entry_executed_price") is None
+    assert "COMPRADA" not in str(p["status"])
+    assert p.get("sl_hit") is False
+
+
+def test_spot_wick_below_sl_on_closed_candle_closes_and_sets_is_closed(tmp_path: Path) -> None:
+    """Mechazo intravela (low <= sl_spot) tras bought_at cierra por SL aunque px rebote."""
+    plan = _seed_spot_plan(tmp_path)
+    pid = str(plan["id"])
+    kl = _spot_klines(100.0)
+
+    # 1. Compra válida @ 100.0 (sl_spot = 85.0)
+    evaluar_y_gestionar_spot(tmp_path, kl, {"BTCUSDT": 100.0})
+    p = next(x for x in load_spot_plans(tmp_path) if x["id"] == pid)
+    assert "COMPRADA" in str(p["status"])
+
+    # 2. Vela 1H cerrada posterior a bought_at con mechazo a 82.0 (<= 85.0), pero px rebota a 98.0
+    bought_dt = datetime.fromisoformat(str(p["bought_at"]).replace("Z", "+00:00"))
+    future_open = pd.date_range(bought_dt + timedelta(minutes=10), periods=2, freq="1h", tz=UTC)
+    kl["BTCUSDT"]["1h"] = pd.DataFrame(
+        {
+            "open_time": future_open,
+            "open": [99.0, 96.0],
+            "high": [100.0, 99.0],
+            "low": [82.0, 95.0],
+            "close": [96.0, 98.0],
+            "volume": [1000.0, 1000.0],
+        }
+    )
+
+    evaluar_y_gestionar_spot(tmp_path, kl, {"BTCUSDT": 98.0})
+    p = next(x for x in load_spot_plans(tmp_path) if x["id"] == pid)
+    assert p["sl_hit"] is True
+    assert p["is_closed"] is True
+    assert "CERRADA" in str(p["status"])
+    assert p["exit_price"] == pytest.approx(85.0)
+    assert p["remaining_frac"] == pytest.approx(0.0)
+    assert p["realized_pnl_usd"] == pytest.approx(-150.0)
+
+
+def test_spot_sl_closure_dispatches_notify_event(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Al comprar y al cerrar por sl_spot se dispara notify_event hacia Telegram/Discord."""
+    events: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(
+        "qa.agent.spot.notify_event",
+        lambda ev, data: events.append((ev, dict(data))),
+        raising=False,
+    )
+
+    plan = _seed_spot_plan(tmp_path)
+    pid = str(plan["id"])
+    kl = _spot_klines(100.0)
+
+    evaluar_y_gestionar_spot(tmp_path, kl, {"BTCUSDT": 100.0})
+    assert any(ev == "ORDER_OPEN" and data.get("id") == pid for ev, data in events)
+
+    evaluar_y_gestionar_spot(tmp_path, kl, {"BTCUSDT": 80.0})
+    closed_events = [
+        data for ev, data in events if ev == "TRADE_CLOSED" and data.get("id") == pid
+    ]
+    assert len(closed_events) == 1
+    assert "SL" in str(closed_events[0].get("tag", "")).upper()
+    assert float(closed_events[0]["exit_price"]) == pytest.approx(80.0)
+    assert float(closed_events[0]["pnl_neto_usd"]) == pytest.approx(-200.0)

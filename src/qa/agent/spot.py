@@ -25,6 +25,7 @@ from typing import Any
 import numpy as np
 
 from qa.agent.chain import append_chained, read_records, verify_chain_file
+from qa.agent.notifications import notify_event
 
 
 def _spot_log_path(root: Path) -> Path:
@@ -36,6 +37,49 @@ def verify_spot_chain(root: Path) -> tuple[bool, int, str]:
     if not path.exists():
         return True, 0, "sin operaciones spot registradas"
     return verify_chain_file(path)
+
+
+def _parse_utc_dt(val: Any) -> datetime | None:
+    """Convierte timestamps heterogéneos (str, Timestamp, datetime) a datetime UTC."""
+    if val is None:
+        return None
+    if hasattr(val, "to_pydatetime"):
+        val = val.to_pydatetime()
+    if isinstance(val, datetime):
+        return val.replace(tzinfo=UTC) if val.tzinfo is None else val.astimezone(UTC)
+    dt_inner = getattr(val, "_dt", None)
+    if isinstance(dt_inner, datetime):
+        return dt_inner.replace(tzinfo=UTC) if dt_inner.tzinfo is None else dt_inner.astimezone(UTC)
+    try:
+        dt = datetime.fromisoformat(str(val).replace("Z", "+00:00"))
+        return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+    except Exception:
+        return None
+
+
+def _min_low_since_entry(frames: dict[str, Any], bought_at: Any) -> float | None:
+    """Retorna el mínimo `low` en velas 1h/4h estrictamente posteriores a `bought_at`."""
+    bought_dt = _parse_utc_dt(bought_at)
+    if bought_dt is None:
+        return None
+    min_low: float | None = None
+    for tf in ("1h", "4h"):
+        df = frames.get(tf)
+        if df is None or getattr(df, "empty", True):
+            continue
+        cols = list(getattr(df, "columns", []))
+        if "low" not in cols:
+            continue
+        ts_vals: list[Any] = (
+            df["open_time"].to_list() if "open_time" in cols else list(df.index)
+        )
+        low_vals: list[Any] = df["low"].to_list()
+        for ts_raw, low_raw in zip(ts_vals, low_vals, strict=False):
+            dt = _parse_utc_dt(ts_raw)
+            if dt is not None and dt > bought_dt:
+                lv = float(low_raw)
+                min_low = lv if min_low is None else min(min_low, lv)
+    return min_low
 
 
 def load_spot_plans(root: Path) -> list[dict[str, Any]]:
@@ -218,6 +262,7 @@ def create_spot_plan(
         "tp2_hit": False,
         "tp3_hit": False,
         "sl_hit": False,
+        "is_closed": False,
         "remaining_frac": 1.0,
         "remaining_usd": float(allocated_usd),
         "realized_pnl_usd": 0.0,
@@ -393,6 +438,7 @@ def evaluar_y_gestionar_spot(
 
         updates: dict[str, Any] = {}
         note = ""
+        pending_event: tuple[str, dict[str, Any]] | None = None
         rem_frac = (
             float(p["remaining_frac"])
             if p.get("remaining_frac") is not None
@@ -408,7 +454,9 @@ def evaluar_y_gestionar_spot(
         sl_spot = float(p.get("sl_spot") or z_metrics["sl_ciclo"])
         is_pending = status in ("PENDING_BUY", "🎯 ESPERANDO EN ZONA DE COMPRA FIJA")
         is_closed = (
-            ("CERRADA" in status)
+            bool(p.get("is_closed"))
+            or ("CERRADA" in status)
+            or ("INVALIDADA" in status)
             or (status == "closed")
             or bool(p.get("tp3_hit"))
             or bool(p.get("sl_hit"))
@@ -416,7 +464,14 @@ def evaluar_y_gestionar_spot(
 
         # Comprobar entrada en zona de compra razonable o gestión de posición activa
         if is_pending:
-            if px <= b_high:
+            if sl_spot > 0 and px <= sl_spot:
+                updates["status"] = "⛔ INVALIDADA BAJO SL"
+                updates["is_closed"] = True
+                updates["closed_at"] = now_utc_str
+                note = f"Compra omitida @ {px:.4f}: precio <= sl_spot ({sl_spot:.4f})."
+                status = "⛔ INVALIDADA BAJO SL"
+                is_closed = True
+            elif px <= b_high:
                 entry_exec = px
                 updates["status"] = "🟢 COMPRADA EN CARTERA SPOT"
                 updates["entry_executed_price"] = px
@@ -425,74 +480,157 @@ def evaluar_y_gestionar_spot(
                 updates["remaining_usd"] = round(alloc, 2)
                 updates["realized_pnl_usd"] = 0.0
                 updates["sl_hit"] = False
+                updates["is_closed"] = False
                 rem_frac = 1.0
                 note = f"Entrada ejecutada dentro de zona fija @ {px:.4f}"
                 status = "🟢 COMPRADA EN CARTERA SPOT"
+                pending_event = (
+                    "ORDER_OPEN",
+                    {
+                        "id": p["id"],
+                        "asset": sym,
+                        "kind": "spot",
+                        "timeframe": p.get("timeframe", "1d"),
+                        "leverage": "1x",
+                        "entry_price": px,
+                        "sl": sl_spot,
+                        "tp1": tp1,
+                        "tp2": tp2,
+                        "tp3": tp3,
+                        "risk_usd": round(alloc * max(0.0, (px - sl_spot) / px), 2),
+                        "size_usd": round(alloc, 2),
+                        "margin_usd": round(alloc, 2),
+                        "entry_mode": "INSTANTE",
+                        "thesis": str(p.get("thesis") or note),
+                        "tag": "SPOT_M65",
+                    },
+                )
             else:
                 updates["status"] = "🎯 ESPERANDO EN ZONA DE COMPRA FIJA"
                 status = "🎯 ESPERANDO EN ZONA DE COMPRA FIJA"
         elif not is_closed:
             exec_ref = float(entry_exec) if (entry_exec and float(entry_exec) > 0) else b_ref
+            low_since = _min_low_since_entry(frames, p.get("bought_at"))
+            effective_low = min(px, low_since) if low_since is not None else px
 
-            # 1. Evaluar Stop Loss Spot en cualquier estado activo (inicial, tras TP1 o tras TP2)
-            if sl_spot > 0 and px <= sl_spot:
-                pnl_sl = alloc * rem_frac * (px / exec_ref - 1.0) if exec_ref > 0 else 0.0
+            # 1. Evaluar Stop Loss Spot contra precio vivo y mínimo intravela posterior a compra
+            if sl_spot > 0 and effective_low <= sl_spot:
+                exit_px = min(px, sl_spot)
+                pnl_sl = alloc * rem_frac * (exit_px / exec_ref - 1.0) if exec_ref > 0 else 0.0
+                total_realized = round(realized_acc + pnl_sl, 2)
                 updates["status"] = "🛡️ CERRADA POR STOP LOSS"
                 updates["sl_hit"] = True
-                updates["exit_price"] = px
+                updates["is_closed"] = True
+                updates["exit_price"] = exit_px
                 updates["closed_at"] = now_utc_str
                 updates["remaining_frac"] = 0.0
                 updates["remaining_usd"] = 0.0
-                updates["realized_pnl_usd"] = round(realized_acc + pnl_sl, 2)
+                updates["realized_pnl_usd"] = total_realized
                 note = (
-                    f"Stop Loss Spot alcanzado @ {px:.4f} (SL {sl_spot:.4f}). "
+                    f"Stop Loss Spot alcanzado @ {exit_px:.4f} (SL {sl_spot:.4f}). "
                     f"Remanente ({int(round(rem_frac * 100))}%) cerrado."
                 )
                 status = "🛡️ CERRADA POR STOP LOSS"
                 is_closed = True
+                pending_event = (
+                    "TRADE_CLOSED",
+                    {
+                        "id": p["id"],
+                        "asset": sym,
+                        "tag": "SPOT_SL",
+                        "exit_price": exit_px,
+                        "pnl_neto_usd": total_realized,
+                        "pnl_pct": round((total_realized / alloc) * 100.0, 2) if alloc > 0 else 0.0,
+                        "r_multiplo": None,
+                        "note": note,
+                    },
+                )
             # 2. Verificar progresión de TPs sin repetir TPs ya alcanzados
             elif px >= tp3 and not p.get("tp3_hit"):
                 pnl_tp3 = alloc * rem_frac * (px / exec_ref - 1.0) if exec_ref > 0 else 0.0
+                total_realized = round(realized_acc + pnl_tp3, 2)
                 updates["status"] = "🏆 CERRADA EN TP3 (Ciclo 100% Completado)"
                 updates["tp1_hit"] = True
                 updates["tp2_hit"] = True
                 updates["tp3_hit"] = True
+                updates["is_closed"] = True
                 updates["exit_price"] = px
                 updates["closed_at"] = now_utc_str
                 updates["remaining_frac"] = 0.0
                 updates["remaining_usd"] = 0.0
-                updates["realized_pnl_usd"] = round(realized_acc + pnl_tp3, 2)
+                updates["realized_pnl_usd"] = total_realized
                 note = f"TP3 de clímax alcanzado con éxito @ {px:.4f}"
                 status = "🏆 CERRADA EN TP3 (Ciclo 100% Completado)"
                 is_closed = True
+                pending_event = (
+                    "TRADE_CLOSED",
+                    {
+                        "id": p["id"],
+                        "asset": sym,
+                        "tag": "SPOT_TP3",
+                        "exit_price": px,
+                        "pnl_neto_usd": total_realized,
+                        "pnl_pct": round((total_realized / alloc) * 100.0, 2) if alloc > 0 else 0.0,
+                        "r_multiplo": None,
+                        "note": note,
+                    },
+                )
             elif px >= tp2 and not p.get("tp2_hit"):
                 sold_frac = min(rem_frac, 0.40 if p.get("tp1_hit") else 0.70)
                 new_rem_frac = round(max(0.0, rem_frac - sold_frac), 4)
                 pnl_tp2 = alloc * sold_frac * (px / exec_ref - 1.0) if exec_ref > 0 else 0.0
+                total_realized = round(realized_acc + pnl_tp2, 2)
                 updates["status"] = "🚀 TP2 ALCANZADO (40% vendido - 70% total)"
                 updates["tp1_hit"] = True
                 updates["tp2_hit"] = True
                 updates["remaining_frac"] = new_rem_frac
                 updates["remaining_usd"] = round(alloc * new_rem_frac, 2)
-                updates["realized_pnl_usd"] = round(realized_acc + pnl_tp2, 2)
+                updates["realized_pnl_usd"] = total_realized
                 note = f"TP2 de ciclo alcanzado @ {px:.4f}. 40% adicional asegurado."
                 status = "🚀 TP2 ALCANZADO (40% vendido - 70% total)"
+                pending_event = (
+                    "TRADE_CLOSED",
+                    {
+                        "id": p["id"],
+                        "asset": sym,
+                        "tag": "SPOT_TP2_PARTIAL",
+                        "exit_price": px,
+                        "pnl_neto_usd": round(pnl_tp2, 2),
+                        "pnl_pct": round((pnl_tp2 / alloc) * 100.0, 2) if alloc > 0 else 0.0,
+                        "r_multiplo": None,
+                        "note": note,
+                    },
+                )
             elif px >= tp1 and not p.get("tp1_hit"):
                 sold_frac = min(rem_frac, 0.30)
                 new_rem_frac = round(max(0.0, rem_frac - sold_frac), 4)
                 pnl_tp1 = alloc * sold_frac * (px / exec_ref - 1.0) if exec_ref > 0 else 0.0
+                new_sl = max(sl_spot, exec_ref)
                 updates["status"] = "💰 TP1 ALCANZADO (30% vendido - Base recuperada)"
                 updates["tp1_hit"] = True
-                updates["sl_spot"] = max(sl_spot, exec_ref)
+                updates["sl_spot"] = new_sl
                 updates["remaining_frac"] = new_rem_frac
                 updates["remaining_usd"] = round(alloc * new_rem_frac, 2)
                 updates["realized_pnl_usd"] = round(realized_acc + pnl_tp1, 2)
                 note = f"TP1 alcanzado @ {px:.4f}. 30% asegurado y SL subido a Break-Even."
                 status = "💰 TP1 ALCANZADO (30% vendido - Base recuperada)"
+                pending_event = (
+                    "TP1_PARTIAL",
+                    {
+                        "id": p["id"],
+                        "asset": sym,
+                        "exit_price": px,
+                        "pnl_usd": round(pnl_tp1, 2),
+                        "new_sl": new_sl,
+                        "remaining_size_usd": updates["remaining_usd"],
+                    },
+                )
 
         if updates:
             update_spot_plan(root, p["id"], updates, note=note)
             p.update(updates)
+        if pending_event is not None:
+            notify_event(pending_event[0], pending_event[1])
 
         # Cálculo de PnL en vivo (realizado parcial + flotante sobre remanente)
         if is_closed:

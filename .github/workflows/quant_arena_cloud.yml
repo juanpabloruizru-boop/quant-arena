@@ -7,8 +7,8 @@ on:
       - "ledger/**"
       - "reports/**"
   schedule:
-    # Ejecución programada cada 25 minutos, 24/7 en la nube gratuita de GitHub
-    - cron: "*/25 * * * *"
+    # Ejecución cada 30 minutos (3 minutos tras cierre de vela), 24/7 en GitHub Actions
+    - cron: "3,33 * * * *"
   workflow_dispatch: # Permite ejecución manual inmediata desde la web de GitHub o móvil
 
 # Permisos para commitear el historial del ledger y desplegar en GitHub Pages
