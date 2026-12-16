@@ -561,3 +561,75 @@ def evaluate_kronos_multi_horizon(
             "1h": predict_kline_horizon(df_1h, symbol=sym, timeframe="1h", horizon=horizon),
         }
     return out
+
+
+def combine_kronos_timesfm(
+    kronos_result: dict[str, Any] | None,
+    timesfm_result: dict[str, Any] | None,
+    direction: str,
+    entry_price: float,
+    sl_price: float,
+) -> dict[str, Any]:
+    """Combina Kronos y TimesFM 2.5 en un diagnóstico consultivo estructurado."""
+    from qa.agent.timesfm_oracle import evaluate_tail_risk
+
+    k_verd = str((kronos_result or {}).get("kronos_verdict") or "KRONOS_NEUTRAL").upper()
+    tfm_status = str((timesfm_result or {}).get("status") or "UNAVAILABLE").upper()
+
+    if not timesfm_result or tfm_status != "OK":
+        return {
+            "ensemble_status": "KRONOS_ONLY",
+            "tail_risk": False,
+            "kronos_verdict": k_verd,
+            "timesfm_status": tfm_status,
+            "timesfm_bias": "NEUTRAL",
+            "p10_price": 0.0,
+            "p50_price": 0.0,
+            "p90_price": 0.0,
+            "cone_width_pct": 0.0,
+            "median_return_pct": 0.0,
+            "summary_text": f"Estado Ensamble: KRONOS_ONLY (TimesFM {tfm_status})",
+        }
+
+    tail_risk = evaluate_tail_risk(timesfm_result, direction, entry_price, sl_price)
+    setup_dir = "SHORT" if "SHORT" in direction.upper() else "LONG"
+    k_dir = (
+        "LONG"
+        if k_verd == "KRONOS_BULL"
+        else ("SHORT" if k_verd == "KRONOS_BEAR" else "NEUTRAL")
+    )
+    t_bias = str(timesfm_result.get("direction_bias") or "NEUTRAL").upper()
+    t_dir = "LONG" if t_bias == "BULLISH" else ("SHORT" if t_bias == "BEARISH" else "NEUTRAL")
+
+    if tail_risk:
+        ensemble_status = "RIESGO_COLA"
+    elif k_dir == setup_dir and t_dir == setup_dir:
+        ensemble_status = "CONSENSO"
+    else:
+        ensemble_status = "DIVERGENCIA"
+
+    p10 = float(timesfm_result.get("p10_price") or 0.0)
+    p50 = float(timesfm_result.get("p50_price") or 0.0)
+    p90 = float(timesfm_result.get("p90_price") or 0.0)
+    cone_w = float(timesfm_result.get("cone_width_pct") or 0.0)
+    med_ret = float(timesfm_result.get("median_return_pct") or 0.0)
+
+    summary_text = (
+        f"Estado Ensamble: {ensemble_status} | "
+        f"TimesFM P10/P50/P90: [{p10}, {p50}, {p90}] | "
+        f"Ret Mediano: {med_ret:+.2f}% | Cono: {cone_w:.2f}% | Sesgo: {t_bias}"
+    )
+
+    return {
+        "ensemble_status": ensemble_status,
+        "tail_risk": tail_risk,
+        "kronos_verdict": k_verd,
+        "timesfm_status": tfm_status,
+        "timesfm_bias": t_bias,
+        "p10_price": p10,
+        "p50_price": p50,
+        "p90_price": p90,
+        "cone_width_pct": cone_w,
+        "median_return_pct": med_ret,
+        "summary_text": summary_text,
+    }

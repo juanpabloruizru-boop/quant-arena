@@ -43,7 +43,11 @@ from qa.agent.geometry import (
     cap_margin_and_size,
     fee_roundtrip,
 )
-from qa.agent.kronos_oracle import evaluate_kronos_multi_horizon, predict_kline_horizon
+from qa.agent.kronos_oracle import (
+    combine_kronos_timesfm,
+    evaluate_kronos_multi_horizon,
+    predict_kline_horizon,
+)
 from qa.agent.notifications import notify_event
 from qa.agent.skills_engine import (
     check_circuit_breaker,
@@ -53,6 +57,7 @@ from qa.agent.skills_engine import (
     update_live_excursions,
 )
 from qa.agent.spot import evaluar_y_gestionar_spot
+from qa.agent.timesfm_oracle import predict_timesfm_horizon
 from qa.agent.tracker import close_trade, load_trades, open_trade, update_trade
 from qa.features.indicators import adx, rs_is_above_sma
 
@@ -975,9 +980,16 @@ def gestionar_y_ejecutar(
         px_real = prices.get(s, sc_4h.get("price", 0.0))
         sc_4h["price"] = px_real
 
-        # Evaluación del Oráculo K-Line Kronos (6 velas de 4H) y Jefe de Mesa IA
+        # Evaluación de Oráculos (Kronos + TimesFM 2.5 consultivo) y Jefe de Mesa IA
         df_4h_s = frames.get("4h")
         kronos_4h = predict_kline_horizon(df_4h_s, symbol=s, timeframe="4h", horizon=6)
+        timesfm_4h = predict_timesfm_horizon(
+            df_4h_s, symbol=s, timeframe="4h", horizon=6, root=root
+        )
+        cand_dir = str(sc_4h.get("direction", "LONG"))
+        cand_sl_est = float(sc_4h.get("atr14") or px_real * 0.02) * 1.5
+        cand_sl = (px_real - cand_sl_est) if cand_dir != "SHORT" else (px_real + cand_sl_est)
+        ensemble_4h = combine_kronos_timesfm(kronos_4h, timesfm_4h, cand_dir, px_real, cand_sl)
         sw_high = (
             float(df_4h_s["high"].iloc[-15:].max())
             if df_4h_s is not None and len(df_4h_s) >= 5
@@ -993,7 +1005,7 @@ def gestionar_y_ejecutar(
         )
         ai_eval = evaluar_setup_con_ia(
             symbol=s,
-            direction=sc_4h.get("direction", "LONG"),
+            direction=cand_dir,
             current_price=px_real,
             indicators=sc_4h.get("ind", {}).get("4h", {}),
             swing_high=sw_high,
@@ -1004,9 +1016,12 @@ def gestionar_y_ejecutar(
             root=root,
             kronos_forecast=kronos_4h,
             timeframe="4h",
+            timesfm_context=ensemble_4h,
         )
         sc_4h["ai_verdict"] = ai_eval
         sc_4h["kronos_4h"] = kronos_4h
+        sc_4h["timesfm_4h"] = timesfm_4h
+        sc_4h["timesfm_ensemble"] = ensemble_4h
         scores_dict[s] = sc_4h
 
         # Filtrar micro-ruido: restringir a marcos mayores swing (4h y 1d)
@@ -1113,6 +1128,13 @@ def gestionar_y_ejecutar(
 
             # 3. EJECUCIÓN DIRECTA SIN PARÁLISIS (INSTANTE vs LÍMITE CERCANA 0.25x ATR)
             # Preferir siempre apertura activa de inmediato (OPEN / ⚡ AL INSTANTE)
+            ens_info = cand.get("timesfm_ensemble") or scores_dict.get(sym, {}).get(
+                "timesfm_ensemble"
+            )
+            ens_note = ""
+            if isinstance(ens_info, dict) and ens_info.get("ensemble_status") != "KRONOS_ONLY":
+                ens_note = f" [Ensamble: {ens_info.get('ensemble_status')}]"
+
             dist_ema21 = abs(px - ema21_val) / (ema21_val + 1e-9)
             if dist_ema21 > 0.05:
                 # Si está sobre-extendido > 5%, orden límite a solo 0.25x ATR para llenado veloz
@@ -1127,7 +1149,7 @@ def gestionar_y_ejecutar(
                 thesis_txt = (
                     f"🎯 PROGRAMADA {direction} {lev} ({tf.upper()}) · Pullback a 0.25x ATR "
                     f"({target_px}) · Score {score:.0f}/100 [Kronos {kronos_dir_prob:.0f}% · "
-                    f"Tech {tech_score:.0f} · IA {ai_confianza}%] · R:R {rr_n}x · "
+                    f"Tech {tech_score:.0f} · IA {ai_confianza}%]{ens_note} · R:R {rr_n}x · "
                     f"[🧠 IA {model_lbl}: {ai_razon}]"
                 )
             else:
@@ -1140,8 +1162,8 @@ def gestionar_y_ejecutar(
                 thesis_txt = (
                     f"⚡ AL INSTANTE {direction} {lev} ({tf.upper()}) · Sinergia Activa "
                     f"Score {score:.0f}/100 [Kronos {kronos_dir_prob:.0f}% · "
-                    f"Tech {tech_score:.0f} · IA {ai_confianza}%] · {reason} · R:R {rr_n}x · "
-                    f"[🧠 IA {model_lbl}: {ai_razon}]"
+                    f"Tech {tech_score:.0f} · IA {ai_confianza}%]{ens_note} · {reason} · "
+                    f"R:R {rr_n}x · [🧠 IA {model_lbl}: {ai_razon}]"
                 )
 
             sl = geom["sl"]

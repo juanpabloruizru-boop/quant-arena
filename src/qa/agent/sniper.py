@@ -39,13 +39,14 @@ from qa.agent.brain import evaluar_setup_con_ia
 from qa.agent.capital import load_costs
 from qa.agent.chain import append_chained, read_records, verify_chain_file
 from qa.agent.geometry import cap_margin_and_size, fee_roundtrip
-from qa.agent.kronos_oracle import predict_kline_horizon
+from qa.agent.kronos_oracle import combine_kronos_timesfm, predict_kline_horizon
 from qa.agent.notifications import notify_event
 from qa.agent.skills_engine import (
     evaluate_discipline_gate,
     record_postmortem,
     update_live_excursions,
 )
+from qa.agent.timesfm_oracle import predict_timesfm_horizon
 from qa.data.paths import get_root
 
 SNIPER_ELITE = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "SUIUSDT"]
@@ -824,7 +825,11 @@ def evaluar_y_gestionar_sniper(
             if not gate["gate_passed"]:
                 continue
 
-            # Validación Cognitiva con el Jefe de Mesa IA (Gemini 2.5 Flash + Kronos)
+            # Validación Cognitiva con el Jefe de Mesa IA (Gemini 2.5 Flash + Kronos + TimesFM)
+            timesfm_1h = predict_timesfm_horizon(
+                df_1h, symbol=sym, timeframe="1h", horizon=6, root=root
+            )
+            ensemble_1h = combine_kronos_timesfm(kronos_1h, timesfm_1h, dir_c, entry_px, sl_px)
             sw_high_1h = float(df_1h["high"].iloc[-15:].max())
             sw_low_1h = float(df_1h["low"].iloc[-15:].min())
             ai_eval = evaluar_setup_con_ia(
@@ -840,6 +845,7 @@ def evaluar_y_gestionar_sniper(
                 root=root,
                 kronos_forecast=kronos_1h,
                 timeframe="1h",
+                timesfm_context=ensemble_1h,
             )
 
             # Sinergia Activa Unificada Sniper (35% Kronos + 35% Técnica 1H + 30% Gemini)

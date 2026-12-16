@@ -233,6 +233,7 @@ def evaluar_setup_con_ia(
     force_refresh: bool = False,
     kronos_forecast: dict[str, Any] | None = None,
     timeframe: str = "4h",
+    timesfm_context: dict[str, Any] | str | None = None,
 ) -> dict[str, Any]:
     """Evalúa un setup cuantitativo con el Jefe de Mesa IA (Google Gemini REST nativo).
 
@@ -318,6 +319,16 @@ def evaluar_setup_con_ia(
     else:
         kronos_txt = "Sin proyección disponible del Oráculo Kronos."
 
+    if isinstance(timesfm_context, dict):
+        ensemble_txt = str(
+            timesfm_context.get("summary_text")
+            or f"Estado Ensamble: {timesfm_context.get('ensemble_status', 'KRONOS_ONLY')}"
+        )
+    elif isinstance(timesfm_context, str) and timesfm_context.strip():
+        ensemble_txt = timesfm_context.strip()
+    else:
+        ensemble_txt = "Estado Ensamble: KRONOS_ONLY (TimesFM no disponible o sin contexto)."
+
     ema9 = float(indicators.get("ema9") or current_price)
     ema21 = float(indicators.get("ema21") or current_price)
     sma50 = float(indicators.get("sma50") or current_price)
@@ -389,6 +400,8 @@ def evaluar_setup_con_ia(
         f"{lessons_txt}\n\n"
         f"--- PROYECCIÓN ORÁCULO K-LINE KRONOS (PRÓXIMAS 6 VELAS) ---\n"
         f"{kronos_txt}\n\n"
+        f"--- ENSAMBLE KRONOS + TIMESFM 2.5 (CONSULTIVO) ---\n"
+        f"{ensemble_txt}\n\n"
         f"{criteria_txt}"
     )
 

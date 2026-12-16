@@ -32,6 +32,7 @@ dev = [
     "types-PyYAML>=6.0",
     "pandas-stubs>=2.2",
 ]
+timesfm = ["timesfm[torch]>=2.0.2"]
 
 [project.scripts]
 qa = "qa.cli:app"
@@ -70,6 +71,10 @@ module = [
     "pyarrow.*",
     "duckdb",
     "duckdb.*",
+    "timesfm",
+    "timesfm.*",
+    "torch",
+    "torch.*",
 ]
 ignore_missing_imports = true
 disable_error_code = ["import-untyped"]
