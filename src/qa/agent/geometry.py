@@ -329,3 +329,61 @@ def cap_margin_and_size(
         "available_margin_remaining": round(available_margin - final_margin_usd, 2),
     }
 
+
+_CIO_TIER_PARAMS: dict[str, tuple[float, int]] = {
+    "BAJA": (0.010, 5),
+    "MEDIA": (0.020, 10),
+    "ALTA": (0.035, 15),
+    "MAXIMA": (0.050, 20),
+}
+
+
+def compute_dynamic_sizing_params(
+    conviction_tier: str,
+    entry_price: float,
+    sl_price: float,
+    w_factor: float = 1.0,
+) -> tuple[float, int, int, bool]:
+    """Calcula riesgo (%) y apalancamiento rotativo 5x-20x según convicción CIO y guarda SL.
+
+    Retorna `(risk_pct, effective_leverage, target_leverage, capped_by_sl)`.
+    """
+    tier_u = str(conviction_tier or "").strip().upper()
+    base_risk_pct, target_lev = _CIO_TIER_PARAMS.get(tier_u, (0.020, 10))
+    risk_pct = round(max(0.008, min(0.060, base_risk_pct * float(w_factor))), 6)
+
+    dist_sl_pct = (
+        abs(float(entry_price) - float(sl_price)) / float(entry_price)
+        if entry_price > 0 and sl_price > 0
+        else 0.0
+    )
+    safe_max_lev = int(0.70 / dist_sl_pct) if dist_sl_pct > 0 else 5
+    effective_lev = max(5, min(20, target_lev, safe_max_lev))
+    capped_by_sl = effective_lev < target_lev
+    return risk_pct, effective_lev, target_lev, capped_by_sl
+
+
+def validate_pullback_entry(
+    suggested_price: Any,
+    direction: str,
+    current_price: float,
+    sl_price: float,
+) -> float | None:
+    """Valida que el pullback de CIO sea más favorable que el mercado y seguro respecto al SL."""
+    if suggested_price is None or current_price <= 0:
+        return None
+    try:
+        px_val = float(suggested_price)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(px_val) or px_val <= 0:
+        return None
+    dir_u = direction.strip().upper()
+    if "SHORT" in dir_u:
+        if px_val > current_price and (sl_price <= 0 or px_val < sl_price):
+            return px_val
+        return None
+    if px_val < current_price and (sl_price <= 0 or px_val > sl_price):
+        return px_val
+    return None
+

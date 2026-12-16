@@ -20,6 +20,7 @@ Características:
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -35,10 +36,15 @@ else:
     except ImportError:
         import qa._pandas_compat as pd
 
-from qa.agent.brain import evaluar_setup_con_ia
+from qa.agent.brain import evaluar_setup_con_ia, normalize_conviction_tier
 from qa.agent.capital import load_costs
 from qa.agent.chain import append_chained, read_records, verify_chain_file
-from qa.agent.geometry import cap_margin_and_size, fee_roundtrip
+from qa.agent.geometry import (
+    cap_margin_and_size,
+    compute_dynamic_sizing_params,
+    fee_roundtrip,
+    validate_pullback_entry,
+)
 from qa.agent.kronos_oracle import combine_kronos_timesfm, predict_kline_horizon
 from qa.agent.notifications import notify_event
 from qa.agent.skills_engine import (
@@ -46,14 +52,24 @@ from qa.agent.skills_engine import (
     record_postmortem,
     update_live_excursions,
 )
-from qa.agent.timesfm_oracle import predict_timesfm_horizon
+from qa.agent.timesfm_oracle import predict_timesfm_horizon, should_hard_veto_tail_risk
 from qa.data.paths import get_root
+
+logger = logging.getLogger(__name__)
 
 SNIPER_ELITE = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "SUIUSDT"]
 MAX_SNIPER_POSITIONS = 2
 SNIPER_BASE_RISK_USD = 20.0  # 2.0% de $1,000 USD
 SNIPER_LEVERAGE = "5x"
 SNIPER_LEV_NUM = 5
+
+
+def _parse_sniper_leverage(lev: Any, default: float = float(SNIPER_LEV_NUM)) -> float:
+    try:
+        val = float(str(lev or f"{default}x").lower().replace("x", "").strip())
+        return val if val > 0 else default
+    except (ValueError, TypeError):
+        return default
 
 
 # =====================================================================
@@ -120,7 +136,10 @@ def load_sniper_trades(root: Path | None = None) -> list[dict[str, Any]]:
         t.setdefault("rr_ratio", "1 : 3.0")
         t.setdefault("leverage", "5x")
         sz = float(t.get("size_usd", 0.0))
-        t.setdefault("margin_usd", round(sz / 5.0, 2) if sz > 0 else 0.0)
+        lev_num = _parse_sniper_leverage(t.get("leverage"), float(SNIPER_LEV_NUM))
+        t.setdefault("margin_usd", round(sz / lev_num, 2) if sz > 0 else 0.0)
+        t.setdefault("order_state", "ACTIVE")
+        t.setdefault("entry_mode", "INSTANTE")
 
     return list(trades.values())
 
@@ -147,6 +166,12 @@ def open_sniper_trade(
     tp2_price: float | None = None,
     tp3_price: float | None = None,
     rr_ratio: str = "1 : 3.0",
+    leverage: str = SNIPER_LEVERAGE,
+    conviction_tier: str = "",
+    order_state: str = "ACTIVE",
+    entry_mode: str = "INSTANTE",
+    target_entry: float | None = None,
+    margin_usd: float | None = None,
 ) -> dict[str, Any]:
     """Registra una nueva posición en el libro independiente user_sniper.jsonl."""
     if kind is not None:
@@ -154,7 +179,8 @@ def open_sniper_trade(
     tid = uuid.uuid4().hex[:8]
     now_iso = datetime.now(UTC).isoformat(timespec="seconds")
     trade_kind = "future_long" if direction == "LONG" else "future_short"
-    margin_usd = round(size_usd / SNIPER_LEV_NUM, 2)
+    lev_num = _parse_sniper_leverage(leverage, float(SNIPER_LEV_NUM))
+    eff_margin = float(margin_usd) if margin_usd is not None else round(size_usd / lev_num, 2)
 
     tp1_val = float(tp1_price) if tp1_price is not None else float(tp1)
     tp2_val = float(tp2_price) if tp2_price is not None else float(tp2)
@@ -182,8 +208,12 @@ def open_sniper_trade(
         "tp1_hit": False,
         "risk_usd": float(risk_usd),
         "dist_sl": float(dist_sl),
-        "leverage": SNIPER_LEVERAGE,
-        "margin_usd": margin_usd,
+        "leverage": leverage,
+        "margin_usd": eff_margin,
+        "conviction_tier": conviction_tier,
+        "order_state": order_state,
+        "entry_mode": entry_mode,
+        "target_entry": None if target_entry is None else float(target_entry),
         "pattern": pattern,
         "thesis": thesis,
         "ai_verdict": ai_verdict,
@@ -248,9 +278,11 @@ def close_sniper_trade(
         rec["entry_price"] = matched_open.get("entry_price")
         rec["size_usd"] = matched_open.get("size_usd")
         rec["risk_usd"] = matched_open.get("risk_usd")
-        rec["leverage"] = matched_open.get("leverage", "5x")
+        lev_val_str = str(matched_open.get("leverage", SNIPER_LEVERAGE))
+        lev_val_num = _parse_sniper_leverage(lev_val_str, float(SNIPER_LEV_NUM))
+        rec["leverage"] = lev_val_str
         rec["margin_usd"] = matched_open.get("margin_usd") or (
-            round(float(matched_open.get("size_usd", 0.0)) / 5.0, 2)
+            round(float(matched_open.get("size_usd", 0.0)) / lev_val_num, 2)
             if float(matched_open.get("size_usd", 0.0)) > 0
             else None
         )
@@ -595,6 +627,21 @@ def evaluar_y_gestionar_sniper(
         if px <= 0:
             continue
 
+        if t.get("order_state") == "PENDING_FUTURE":
+            target_px = float(t.get("target_entry") or t.get("entry_price") or 0.0)
+            is_long_p = t.get("kind") != "future_short"
+            activar = (px <= target_px) if is_long_p else (px >= target_px)
+            if activar and target_px > 0:
+                update_sniper_trade(
+                    root,
+                    t["id"],
+                    {"order_state": "ACTIVE", "entry_price": target_px},
+                    note=f"Orden Sniper programada activada @ {target_px}",
+                )
+                t["order_state"] = "ACTIVE"
+                t["entry_price"] = target_px
+            continue
+
         # Actualizar MFE y MAE en vivo (persistir solo si hay cambio real)
         prev_mfe = float(t.get("mfe_r", 0.0))
         prev_mae = float(t.get("mae_r", 0.0))
@@ -718,6 +765,14 @@ def evaluar_y_gestionar_sniper(
             updates = {
                 "tp1_hit": True,
                 "size_usd": rem_sz,
+                "margin_usd": round(
+                    float(
+                        t.get("margin_usd")
+                        or (sz_curr / _parse_sniper_leverage(t.get("leverage"), 5.0))
+                    )
+                    * (rem_sz / sz_curr if sz_curr > 0 else 0.5),
+                    2,
+                ),
                 "sl": new_sl,
                 "partial_realized_pnl_usd": round(
                     float(t.get("partial_realized_pnl_usd", 0.0)) + pnl_part_net, 2
@@ -825,10 +880,18 @@ def evaluar_y_gestionar_sniper(
             if not gate["gate_passed"]:
                 continue
 
-            # Validación Cognitiva con el Jefe de Mesa IA (Gemini 2.5 Flash + Kronos + TimesFM)
+            # Freno automático de cola TAIL_P20_BUF_05 antes de gastar llamada a Gemini
             timesfm_1h = predict_timesfm_horizon(
                 df_1h, symbol=sym, timeframe="1h", horizon=6, root=root
             )
+            veto_tail, veto_reason = should_hard_veto_tail_risk(
+                timesfm_1h, dir_c, entry_px, sl_px
+            )
+            if veto_tail:
+                logger.info("[SNIPER][VETO] %s (%s): %s", sym, dir_c, veto_reason)
+                continue
+
+            # Validación Cognitiva por Gemini CIO + Kronos + TimesFM
             ensemble_1h = combine_kronos_timesfm(kronos_1h, timesfm_1h, dir_c, entry_px, sl_px)
             sw_high_1h = float(df_1h["high"].iloc[-15:].max())
             sw_low_1h = float(df_1h["low"].iloc[-15:].min())
@@ -848,21 +911,18 @@ def evaluar_y_gestionar_sniper(
                 timesfm_context=ensemble_1h,
             )
 
-            # Sinergia Activa Unificada Sniper (35% Kronos + 35% Técnica 1H + 30% Gemini)
+            # Telemetría de confluencia (decisión gobernada por Gemini CIO, sin barrera rígida 55)
             tech_sc = float(setup.get("tech_score", 70.0))
             k_bull_prob = float(kronos_1h.get("bullish_prob", 50.0))
             kronos_dir = k_bull_prob if dir_c == "LONG" else (100.0 - k_bull_prob)
             ai_conf = int(ai_eval.get("confianza", 80))
+            ai_tier = normalize_conviction_tier(ai_eval.get("conviction_tier"), ai_conf)
             combined_conviction = round(
                 0.35 * kronos_dir + 0.35 * tech_sc + 0.30 * float(ai_conf), 1
             )
 
-            # Umbral de disparo ágil reducido a Score >= 55
-            if combined_conviction < 55:
-                continue
-
             # Prohibir abrir posición si la IA dictamina veto o advierte sobreventa extrema / rebote
-            ai_verd_snip = ai_eval.get("veredicto", "EJECUTAR_AHORA")
+            ai_verd_snip = str(ai_eval.get("veredicto", "EJECUTAR_AHORA")).upper().strip()
             ai_raz_snip = str(ai_eval.get("razonamiento", "")).lower()
             if ai_verd_snip == "VETAR_TRAMPA":
                 continue
@@ -873,21 +933,72 @@ def evaluar_y_gestionar_sniper(
             ):
                 continue
 
-            # Sizing exacto y Techo de Margen Real (Máx 25% por operación, Acumulado <= 85%)
-            risk_usd = SNIPER_BASE_RISK_USD
+            # Respetar ORDEN_LIMITE_PULLBACK de Gemini CIO si el precio es más favorable y seguro
+            nd_s = 4 if entry_px < 10 else 2
+            valid_pb = (
+                validate_pullback_entry(
+                    ai_eval.get("precio_entrada_sugerido"), dir_c, entry_px, sl_px
+                )
+                if ai_verd_snip == "ORDEN_LIMITE_PULLBACK"
+                else None
+            )
+            if valid_pb is not None:
+                entry_px = round(valid_pb, nd_s)
+                order_state = "PENDING_FUTURE"
+                entry_mode = "FUTURO"
+                target_entry: float | None = entry_px
+                dist_sl = max(abs(entry_px - sl_px), entry_px * 0.008)
+                tp1_px = round(
+                    entry_px + 1.8 * dist_sl if dir_c == "LONG" else entry_px - 1.8 * dist_sl, nd_s
+                )
+                tp2_px = round(
+                    entry_px + 3.0 * dist_sl if dir_c == "LONG" else entry_px - 3.0 * dist_sl, nd_s
+                )
+                tp3_px_calc = round(
+                    entry_px + 4.5 * dist_sl if dir_c == "LONG" else entry_px - 4.5 * dist_sl, nd_s
+                )
+                veto_tail_pb, veto_reason_pb = should_hard_veto_tail_risk(
+                    timesfm_1h, dir_c, entry_px, sl_px
+                )
+                if veto_tail_pb:
+                    logger.info("[SNIPER][VETO] %s (%s): %s", sym, dir_c, veto_reason_pb)
+                    continue
+            else:
+                order_state = "ACTIVE"
+                entry_mode = "INSTANTE"
+                target_entry = None
+                tp3_px_calc = float(
+                    setup.get("tp3")
+                    or (entry_px + 4.5 * dist_sl if dir_c == "LONG" else entry_px - 4.5 * dist_sl)
+                )
+
+            # Apalancamiento Rotativo 5x-20x y Riesgo Variable CIO + Guarda Antiliquidación
+            risk_pct_cio, lev_num_cio, _, _ = compute_dynamic_sizing_params(
+                conviction_tier=ai_tier,
+                entry_price=entry_px,
+                sl_price=sl_px,
+            )
+            lev_str = f"{lev_num_cio}x"
+            risk_usd = round(starting_capital * risk_pct_cio, 2)
             dist_sl_pct = dist_sl / (entry_px + 1e-9)
             if dist_sl_pct <= 0:
                 dist_sl_pct = 0.015
 
             used_margin_sniper = sum(
-                float(t.get("margin_usd") or (float(t.get("size_usd", 0.0)) / 5.0))
+                float(
+                    t.get("margin_usd")
+                    or (
+                        float(t.get("size_usd", 0.0))
+                        / _parse_sniper_leverage(t.get("leverage"), 5.0)
+                    )
+                )
                 for t in open_trades
             )
             margin_sizing = cap_margin_and_size(
                 entry_px=entry_px,
                 dist_sl_pct=dist_sl_pct,
                 risk_usd=risk_usd,
-                leverage=5.0,
+                leverage=float(lev_num_cio),
                 account_capital=starting_capital,
                 used_margin=used_margin_sniper,
                 max_trade_margin_pct=0.25,
@@ -904,19 +1015,12 @@ def evaluar_y_gestionar_sniper(
             ai_mod = ai_eval.get("model_used", "Gemini")
             ai_r = ai_eval.get("razonamiento", "")
             thesis = (
-                f"⚡ SNIPER ACTIVO (1H) · {pattern_name} · {dir_c} {SNIPER_LEVERAGE} · "
+                f"⚡ SNIPER ACTIVO (1H) · {pattern_name} · {dir_c} {lev_str} · CIO {ai_tier} · "
                 f"Score {combined_conviction:.0f}/100 [Kronos {kronos_dir:.0f}% · "
                 f"Tech {tech_sc:.0f} · IA {ai_conf}%] · {reason_txt} · [🧠 IA {ai_mod}: {ai_r}]"
             )
 
-            tp3_px = float(
-                setup.get("tp3")
-                or (
-                    entry_px + 4.5 * dist_sl
-                    if dir_c == "LONG"
-                    else entry_px - 4.5 * dist_sl
-                )
-            )
+            tp3_px = tp3_px_calc
 
             trade_rec = open_sniper_trade(
                 root,
@@ -936,9 +1040,15 @@ def evaluar_y_gestionar_sniper(
                 dist_sl=dist_sl,
                 pattern=pattern_name,
                 thesis=thesis,
-                ai_verdict=ai_eval.get("veredicto", "EJECUTAR_AHORA"),
+                ai_verdict=ai_verd_snip,
                 ai_confidence=int(combined_conviction),
                 ai_reasoning=str(ai_eval.get("razonamiento", "")),
+                leverage=lev_str,
+                conviction_tier=ai_tier,
+                order_state=order_state,
+                entry_mode=entry_mode,
+                target_entry=target_entry,
+                margin_usd=margin_usd,
             )
             nuevas_sniper.append(trade_rec)
             open_trades.append(trade_rec)
@@ -952,7 +1062,7 @@ def evaluar_y_gestionar_sniper(
                     "asset": sym,
                     "timeframe": "1h",
                     "kind": trade_rec["kind"],
-                    "leverage": SNIPER_LEVERAGE,
+                    "leverage": lev_str,
                     "margin_usd": margin_usd,
                     "size_usd": size_usd,
                     "entry_price": entry_px,
@@ -965,13 +1075,13 @@ def evaluar_y_gestionar_sniper(
                     "tp3_price": tp3_px,
                     "rr_ratio": "1 : 3.0",
                     "rr": "3.0",
-                    "score": 90,
+                    "score": int(combined_conviction),
                     "risk_usd": risk_usd,
                     "risk_pct": round(risk_usd / starting_capital, 4),
                     "thesis": thesis,
-                    "entry_mode": "INSTANTE",
+                    "entry_mode": entry_mode,
                     "ai_reasoning": ai_eval.get("razonamiento"),
-                    "ai_verdict": f"🎯 SNIPER 1H ({pattern_name})",
+                    "ai_verdict": f"🎯 SNIPER 1H ({pattern_name} · {ai_tier})",
                 },
             )
 

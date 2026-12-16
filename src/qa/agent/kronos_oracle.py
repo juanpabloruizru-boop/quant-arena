@@ -584,7 +584,9 @@ def combine_kronos_timesfm(
             "timesfm_status": tfm_status,
             "timesfm_bias": "NEUTRAL",
             "p10_price": 0.0,
+            "p20_min_price": 0.0,
             "p50_price": 0.0,
+            "p80_max_price": 0.0,
             "p90_price": 0.0,
             "cone_width_pct": 0.0,
             "median_return_pct": 0.0,
@@ -609,15 +611,21 @@ def combine_kronos_timesfm(
         ensemble_status = "DIVERGENCIA"
 
     p10 = float(timesfm_result.get("p10_price") or 0.0)
+    p20 = float(timesfm_result.get("p20_min_price") or p10)
     p50 = float(timesfm_result.get("p50_price") or 0.0)
     p90 = float(timesfm_result.get("p90_price") or 0.0)
+    p80 = float(timesfm_result.get("p80_max_price") or p90)
     cone_w = float(timesfm_result.get("cone_width_pct") or 0.0)
     med_ret = float(timesfm_result.get("median_return_pct") or 0.0)
+    risk_lbl = "CRITICO (TAIL_P20_BUF_05)" if tail_risk else "CONTROLADO"
 
     summary_text = (
         f"Estado Ensamble: {ensemble_status} | "
-        f"TimesFM P10/P50/P90: [{p10}, {p50}, {p90}] | "
-        f"Ret Mediano: {med_ret:+.2f}% | Cono: {cone_w:.2f}% | Sesgo: {t_bias}"
+        f"Riesgo de Cola (tail_risk={tail_risk}): {risk_lbl} | "
+        f"TimesFM P10/P20/P80/P90: [{p10}, {p20}, {p80}, {p90}] (P50={p50}) | "
+        f"Ancho Cono Volatilidad: {cone_w:.2f}% | "
+        f"Regla: medir peligro de Stop Loss y volatilidad, "
+        f"NO usar sesgo direccional de TimesFM como confirmación de tendencia."
     )
 
     return {
@@ -627,7 +635,9 @@ def combine_kronos_timesfm(
         "timesfm_status": tfm_status,
         "timesfm_bias": t_bias,
         "p10_price": p10,
+        "p20_min_price": p20,
         "p50_price": p50,
+        "p80_max_price": p80,
         "p90_price": p90,
         "cone_width_pct": cone_w,
         "median_return_pct": med_ret,

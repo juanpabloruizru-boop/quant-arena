@@ -202,16 +202,16 @@ def test_pyramid_executed_notification_renders_real_price_and_new_sl_for_low_pri
 
 
 def test_format_trade_signal_tp_percentages_match_engine() -> None:
-    """format_trade_signal refleja 25%/75% en Autopilot 4H y 50%/50% en Sniper 1H."""
+    """format_trade_signal refleja 25%/35%/40% en Autopilot 4H y 50%/50% en Sniper 1H."""
     base_trade: dict[str, Any] = {
         "asset": "BTCUSDT",
         "kind": "future_long",
         "leverage": "4x",
         "entry_price": 70000.0,
         "sl": 68000.0,
-        "tp1": 73600.0,
-        "tp2": 76000.0,
-        "tp3": 79000.0,
+        "tp1": 74000.0,
+        "tp2": 77000.0,
+        "tp3": 80000.0,
         "risk_usd": 35.0,
         "size_usd": 1400.0,
         "margin_usd": 350.0,
@@ -219,8 +219,9 @@ def test_format_trade_signal_tp_percentages_match_engine() -> None:
 
     msg_4h = format_trade_signal({**base_trade, "timeframe": "4h", "tag": "FUTURES_M63"})
     assert "25%" in msg_4h
-    assert "75%" in msg_4h
-    assert "TP3" not in msg_4h
+    assert "35%" in msg_4h
+    assert "40%" in msg_4h
+    assert "TP3" in msg_4h
 
     msg_1h = format_trade_signal({**base_trade, "timeframe": "1h", "tag": "SNIPER_1H"})
     assert "50%" in msg_1h

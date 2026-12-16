@@ -53,6 +53,12 @@ def is_timesfm_enabled() -> bool:
     return raw not in {"0", "false", "no", "off"}
 
 
+def is_timesfm_hard_veto_enabled() -> bool:
+    """Controla el freno automático de riesgo de cola vía `QA_TIMESFM_HARD_VETO` (default '1')."""
+    raw = os.environ.get("QA_TIMESFM_HARD_VETO", "1").strip().lower()
+    return raw not in {"0", "false", "no", "off"}
+
+
 def get_timesfm_device() -> str:
     """Retorna el dispositivo activo ('cuda', 'cpu' o 'unavailable')."""
     if _MODEL_DEVICE in ("cuda", "cpu"):
@@ -204,23 +210,64 @@ def _empty_result(
     }
 
 
+DEFAULT_TAIL_BUFFER_PCT = 0.005
+
+
 def evaluate_tail_risk(
     forecast: dict[str, Any] | None,
     direction: str,
     entry_price: float,
     sl_price: float,
+    buffer_pct: float = DEFAULT_TAIL_BUFFER_PCT,
 ) -> bool:
-    """Retorna True si el cuantil adverso (P20 en LONG / P80 en SHORT) perfora el SL."""
+    """Retorna True si el cuantil adverso (P20 en LONG / P80 en SHORT) perfora el SL ± buffer."""
     if not forecast or forecast.get("status") != "OK" or sl_price <= 0:
         return False
+    buf = max(0.0, float(buffer_pct))
+    sl_f = float(sl_price)
+    eps = 1e-12 * max(1.0, abs(sl_f))
     dir_u = direction.strip().upper()
     if "SHORT" in dir_u:
         p80_max = float(forecast.get("p80_max_price") or entry_price)
-        return p80_max >= float(sl_price)
+        return p80_max >= (sl_f * (1.0 - buf) - eps)
     if "LONG" in dir_u:
         p20_min = float(forecast.get("p20_min_price") or entry_price)
-        return p20_min <= float(sl_price)
+        return p20_min <= (sl_f * (1.0 + buf) + eps)
     return False
+
+
+def should_hard_veto_tail_risk(
+    timesfm_result: dict[str, Any] | None,
+    direction: str,
+    entry_price: float,
+    sl_price: float,
+    buffer_pct: float = DEFAULT_TAIL_BUFFER_PCT,
+) -> tuple[bool, str]:
+    """Evalúa el freno duro TAIL_P20_BUF_05 sin bloquear ante degradación (UNAVAILABLE)."""
+    if not timesfm_result or str(timesfm_result.get("status") or "").upper() != "OK":
+        return False, "TIMESFM_UNAVAILABLE"
+    if not is_timesfm_hard_veto_enabled():
+        return False, "TIMESFM_HARD_VETO_DISABLED"
+
+    buf = max(0.0, float(buffer_pct))
+    if evaluate_tail_risk(timesfm_result, direction, entry_price, sl_price, buffer_pct=buf):
+        dir_u = direction.strip().upper()
+        if "SHORT" in dir_u:
+            p80_max = float(timesfm_result.get("p80_max_price") or entry_price)
+            sl_thr = float(sl_price) * (1.0 - buf)
+            return (
+                True,
+                f"TIMESFM_TAIL_VETO_P20_BUF05: SHORT p80_max={p80_max:.4f} >= "
+                f"SL_buf={sl_thr:.4f} (SL={sl_price:.4f})",
+            )
+        p20_min = float(timesfm_result.get("p20_min_price") or entry_price)
+        sl_thr = float(sl_price) * (1.0 + buf)
+        return (
+            True,
+            f"TIMESFM_TAIL_VETO_P20_BUF05: LONG p20_min={p20_min:.4f} <= "
+            f"SL_buf={sl_thr:.4f} (SL={sl_price:.4f})",
+        )
+    return False, "OK"
 
 
 def predict_timesfm_horizon(

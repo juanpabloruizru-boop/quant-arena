@@ -25,3 +25,9 @@ def _protect_env_file_during_tests() -> Generator[None, None, None]:
     finally:
         if backup is not None:
             env_file.write_bytes(backup)
+
+
+@pytest.fixture(autouse=True)
+def _disable_real_timesfm_weights_in_pytest(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Evita descargas de HuggingFace o inferencia real PyTorch en pytest salvo mock explícito."""
+    monkeypatch.setattr("qa.agent.timesfm_oracle._load_timesfm_model", lambda: None)

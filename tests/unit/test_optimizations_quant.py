@@ -490,7 +490,7 @@ def test_partial_close_tp1_25_pct_accounting(tmp_path: Path) -> None:
     assert res_final["pnl_neto_usd"] == pytest.approx(26.15, abs=0.10)
 
 
-# ---------------- 7. Niveles R:R Asimétricos (TP1 3.0x y TP2 6.0x) ----------------
+# ---------------- 7. Niveles R:R Asimétricos (TP1 2.0R, TP2 3.5R, TP3 5.0R) ----------------
 def test_calcular_niveles_rr_asymmetric() -> None:
     entry = 100.0
     atr14 = 2.0
@@ -498,13 +498,13 @@ def test_calcular_niveles_rr_asymmetric() -> None:
     # dist_sl = max(1.5 * 2.0, 0.015 * 100) = 3.0
     assert geom["dist_sl"] == 3.0
     assert geom["sl"] == 97.0
-    # TP1 (1.8R) = 100 + 1.8 * 3.0 = 105.4
-    assert geom["tp1"] == 105.4
-    # TP2 (3.0R) = 100 + 3.0 * 3.0 = 109.0
-    assert geom["tp2"] == 109.0
-    # TP3 (4.5R) = 100 + 4.5 * 3.0 = 113.5
-    assert geom["tp3"] == 113.5
-    assert geom["rr_neto"] == 3.0
+    # TP1 (2.0R) = 100 + 2.0 * 3.0 = 106.0
+    assert geom["tp1"] == 106.0
+    # TP2 (3.5R) = 100 + 3.5 * 3.0 = 110.5
+    assert geom["tp2"] == 110.5
+    # TP3 (5.0R) = 100 + 5.0 * 3.0 = 115.0
+    assert geom["tp3"] == 115.0
+    assert geom["rr_neto"] == 5.0
 
 
 # ---------------- 8. Telemetría y Notificaciones ----------------

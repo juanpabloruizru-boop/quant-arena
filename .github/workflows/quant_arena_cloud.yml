@@ -40,12 +40,28 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: "pip"
+
+      - name: Cache Pip Packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: ${{ runner.os }}-pip-timesfm-${{ hashFiles('pyproject.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-pip-timesfm-
+
+      - name: Cache HuggingFace Models
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: ${{ runner.os }}-hf-timesfm-2.5-200m
+          restore-keys: |
+            ${{ runner.os }}-hf-
 
       - name: Install Dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e .
+          pip install --index-url https://download.pytorch.org/whl/cpu torch
+          pip install -e ".[timesfm]"
 
       - name: Run QUANT-ARENA Agent
         env:
@@ -53,8 +69,12 @@ jobs:
           QA_TELEGRAM_CHAT_ID: ${{ secrets.QA_TELEGRAM_CHAT_ID }}
           QA_GEMINI_API_KEY: ${{ secrets.QA_GEMINI_API_KEY }}
           QA_GEMINI_MODEL: ${{ secrets.QA_GEMINI_MODEL || 'gemini-2.5-flash' }}
+          QA_TIMESFM_ENABLED: "1"
+          QA_TIMESFM_HARD_VETO: "1"
+          HF_HOME: ~/.cache/huggingface
           PYTHONUNBUFFERED: "1"
         run: |
+          export HF_HOME="${HOME}/.cache/huggingface"
           python -m qa.cli agent run
 
       - name: Commit and Push Ledger State

@@ -78,6 +78,7 @@ def open_trade(
     ai_verdict: str = "",
     ai_confidence: int | None = None,
     ai_model: str = "",
+    conviction_tier: str = "",
 ) -> dict[str, Any]:
     """Registra una operación abierta POR EL USUARIO o AUTOPILOT (tag/ts opcionales, M6.3).
 
@@ -100,6 +101,9 @@ def open_trade(
         "partial_fees_usd": 0.0,
         "partial_closed_size_usd": 0.0,
         "partial_exits": [],
+        "tp1_hit": False,
+        "tp2_hit": False,
+        "tp3_hit": False,
         "sl": None if sl is None else float(sl),
         "tp": None if tp is None else float(tp),
         "note": note,
@@ -142,6 +146,7 @@ def open_trade(
         "ai_verdict": ai_verdict,
         "ai_confidence": ai_confidence,
         "ai_model": ai_model,
+        "conviction_tier": conviction_tier,
     }
     return _append(root, rec)
 
@@ -265,6 +270,9 @@ def load_trades(root: Path) -> list[dict[str, Any]]:
         t.setdefault("tp1_price", t.get("tp1"))
         t.setdefault("tp2_price", t.get("tp2"))
         t.setdefault("tp3_price", t.get("tp3"))
+        t.setdefault("tp1_hit", False)
+        t.setdefault("tp2_hit", False)
+        t.setdefault("tp3_hit", False)
         t.setdefault("timeframe", "4h")
         t.setdefault("leverage", "4x")
         sz = float(t.get("size_usd", 0.0))

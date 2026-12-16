@@ -24,6 +24,7 @@ from qa.agent.timesfm_oracle import (
     evaluate_tail_risk,
     predict_timesfm_horizon,
     reset_timesfm_cache,
+    should_hard_veto_tail_risk,
 )
 
 
@@ -354,3 +355,61 @@ def test_brain_injects_timesfm_ensemble_context_consultatively(
     )
     assert res_none["veredicto"] == "EJECUTAR_AHORA"
     assert "KRONOS_ONLY" in captured_prompts[1]
+
+
+def test_tail_p20_buf_05_exact_boundaries_and_hard_veto(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Valida frontera exacta ±0.5% (TAIL_P20_BUF_05) y should_hard_veto_tail_risk."""
+    # LONG: SL = 100.0 -> umbral con buffer 0.5% es 100.50
+    fc_long_edge = {"status": "OK", "p20_min_price": 100.50, "p80_max_price": 110.0}
+    fc_long_safe = {"status": "OK", "p20_min_price": 100.51, "p80_max_price": 110.0}
+    assert evaluate_tail_risk(fc_long_edge, "LONG", 105.0, 100.0) is True
+    assert evaluate_tail_risk(fc_long_safe, "LONG", 105.0, 100.0) is False
+
+    # SHORT: SL = 100.0 -> umbral con buffer 0.5% es 99.50
+    fc_short_edge = {"status": "OK", "p20_min_price": 90.0, "p80_max_price": 99.50}
+    fc_short_safe = {"status": "OK", "p20_min_price": 90.0, "p80_max_price": 99.49}
+    assert evaluate_tail_risk(fc_short_edge, "SHORT", 95.0, 100.0) is True
+    assert evaluate_tail_risk(fc_short_safe, "SHORT", 95.0, 100.0) is False
+
+    # Hard veto activo por defecto
+    monkeypatch.delenv("QA_TIMESFM_HARD_VETO", raising=False)
+    veto_long, reason_long = should_hard_veto_tail_risk(fc_long_edge, "LONG", 105.0, 100.0)
+    assert veto_long is True
+    assert "TIMESFM_TAIL_VETO_P20_BUF05" in reason_long
+
+    veto_safe, _ = should_hard_veto_tail_risk(fc_long_safe, "LONG", 105.0, 100.0)
+    assert veto_safe is False
+
+    # Degradación elegante: nunca bloquea si UNAVAILABLE o INSUFFICIENT_DATA
+    for st in ("UNAVAILABLE", "INSUFFICIENT_DATA"):
+        veto_deg, reason_deg = should_hard_veto_tail_risk({"status": st}, "LONG", 105.0, 100.0)
+        assert veto_deg is False
+        assert reason_deg == "TIMESFM_UNAVAILABLE"
+
+    # Desactivable mediante env var QA_TIMESFM_HARD_VETO=0
+    monkeypatch.setenv("QA_TIMESFM_HARD_VETO", "0")
+    veto_off, _ = should_hard_veto_tail_risk(fc_long_edge, "LONG", 105.0, 100.0)
+    assert veto_off is False
+
+    # combine_kronos_timesfm enfatiza riesgo de cola/volatilidad y advierte NO usar sesgo
+    ens = combine_kronos_timesfm(
+        {"kronos_verdict": "KRONOS_BULL", "bullish_prob": 75.0},
+        {
+            "status": "OK",
+            "direction_bias": "BEARISH",
+            "p10_price": 98.0,
+            "p20_min_price": 100.5,
+            "p50_price": 103.0,
+            "p80_max_price": 108.0,
+            "p90_price": 110.0,
+            "cone_width_pct": 12.24,
+            "median_return_pct": -1.0,
+        },
+        "LONG",
+        105.0,
+        100.0,
+    )
+    assert ens["ensemble_status"] == "RIESGO_COLA"
+    assert "NO" in ens["summary_text"] and "12.24%" in ens["summary_text"]

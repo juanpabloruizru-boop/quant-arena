@@ -115,7 +115,8 @@ def test_autopilot_persists_initial_metadata_and_excursions_on_change(
     # Segundo ciclo con precio favorable -> actualiza mfe_r y peak_r en disco
     entry_px = float(reloaded["entry_price"])
     sym = str(reloaded["asset"])
-    new_px = round(entry_px * 1.015, 4)  # avance positivo sin llegar a TP1
+    fav_mult = 1.015 if reloaded.get("kind") != "future_short" else 0.985
+    new_px = round(entry_px * fav_mult, 4)  # avance positivo sin llegar a TP1
     prices_up = {**prices, sym: new_px}
     gestionar_y_ejecutar(
         tmp_path,

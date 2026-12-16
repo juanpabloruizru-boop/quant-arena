@@ -32,6 +32,28 @@ FALLBACK_MODELS = [
     "gemini-flash-latest",
 ]
 CACHE_TTL_SECONDS = 900  # 15 minutos de validez por activo
+CONVICTION_TIERS = ("BAJA", "MEDIA", "ALTA", "MAXIMA")
+
+
+def derive_conviction_tier(confianza: int | float) -> str:
+    """Deriva determinísticamente el nivel de convicción CIO desde confianza (0-100)."""
+    val = float(confianza)
+    if val < 60:
+        return "BAJA"
+    if val <= 72:
+        return "MEDIA"
+    if val <= 84:
+        return "ALTA"
+    return "MAXIMA"
+
+
+def normalize_conviction_tier(raw_tier: Any, confianza: int | float = 75) -> str:
+    """Valida conviction_tier o lo deriva desde confianza como respaldo seguro."""
+    if raw_tier is not None:
+        tier_u = str(raw_tier).strip().upper()
+        if tier_u in CONVICTION_TIERS:
+            return tier_u
+    return derive_conviction_tier(confianza)
 
 
 def _load_env_if_needed() -> None:
@@ -142,6 +164,7 @@ def _local_heuristics_verdict(
         if not btc_macro_bullish and symbol != "BTCUSDT":
             return {
                 "veredicto": "VETAR_TRAMPA",
+                "conviction_tier": derive_conviction_tier(85),
                 "confianza": 85,
                 "precio_entrada_sugerido": round(ema21 * 0.98, nd),
                 "razonamiento": (
@@ -157,6 +180,7 @@ def _local_heuristics_verdict(
             suggested = round(ema21 * 1.005, nd)
             return {
                 "veredicto": "ORDEN_LIMITE_PULLBACK",
+                "conviction_tier": derive_conviction_tier(78),
                 "confianza": 78,
                 "precio_entrada_sugerido": suggested,
                 "razonamiento": (
@@ -171,6 +195,7 @@ def _local_heuristics_verdict(
         else:
             return {
                 "veredicto": "EJECUTAR_AHORA",
+                "conviction_tier": derive_conviction_tier(85),
                 "confianza": 85,
                 "precio_entrada_sugerido": current_price,
                 "razonamiento": (
@@ -187,6 +212,7 @@ def _local_heuristics_verdict(
             suggested = round(ema21 * 0.998, nd)
             return {
                 "veredicto": "ORDEN_LIMITE_PULLBACK",
+                "conviction_tier": derive_conviction_tier(78),
                 "confianza": 78,
                 "precio_entrada_sugerido": suggested,
                 "razonamiento": (
@@ -201,6 +227,7 @@ def _local_heuristics_verdict(
         else:
             return {
                 "veredicto": "EJECUTAR_AHORA",
+                "conviction_tier": derive_conviction_tier(82),
                 "confianza": 82,
                 "precio_entrada_sugerido": current_price,
                 "razonamiento": "Presión bajista confirmada bajo EMA21 con momentum vendedor.",
@@ -269,7 +296,12 @@ def evaluar_setup_con_ia(
             if leg_dir == dir_u and leg_tf == tf_u:
                 cached = legacy_raw
     if not force_refresh and cached and _is_cache_fresh(cached):
-        return cached
+        out_cached = dict(cached)
+        conf_c = int(out_cached.get("confianza") or 75)
+        out_cached["conviction_tier"] = normalize_conviction_tier(
+            out_cached.get("conviction_tier"), conf_c
+        )
+        return out_cached
 
     api_key, configured_model = get_gemini_config()
     if not api_key:
@@ -277,6 +309,9 @@ def evaluar_setup_con_ia(
             symbol, direction, current_price, indicators, swing_high, swing_low, btc_macro_bullish
         )
         verdict["timeframe"] = tf_u
+        verdict["conviction_tier"] = normalize_conviction_tier(
+            verdict.get("conviction_tier"), int(verdict.get("confianza") or 75)
+        )
         cache[cache_key] = verdict
         save_brain_state(cache, root_path)
         return verdict
@@ -341,37 +376,51 @@ def evaluar_setup_con_ia(
     schema_json = (
         '{\n'
         '  "veredicto": "EJECUTAR_AHORA" | "ORDEN_LIMITE_PULLBACK" | "VETAR_TRAMPA",\n'
+        '  "conviction_tier": "BAJA" | "MEDIA" | "ALTA" | "MAXIMA",\n'
         '  "confianza": 0-100,\n'
         '  "precio_entrada_sugerido": 0.0,\n'
         '  "razonamiento": "Explicación directa en español (máx 240 caracteres)."\n'
         '}'
     )
 
+    cio_role = (
+        "Eres el Director de Decisiones (CIO - Chief Investment Officer) de un fondo cuantitativo "
+        "de criptoactivos. Tú eres el decisor final del setup integrando: indicadores técnicos, "
+        "pronóstico Monte Carlo de Kronos, cono de volatilidad y riesgo de cola de TimesFM 2.5, "
+        "noticias RSS y tus lecciones previas en TraderMemory. "
+        "INSTRUCCIÓN CRÍTICA SOBRE TIMESFM: usa TimesFM ÚNICAMENTE para medir el peligro de Stop "
+        "Loss y la amplitud/volatilidad del cono; NO uses el sesgo direccional de TimesFM como "
+        "confirmación de tendencia. Asigna conviction_tier (BAJA: 1%/5x, MEDIA: 2%/10x, "
+        "ALTA: 3.5%/15x, MAXIMA: 5%/20x) según la calidad integral del setup."
+    )
+
     if direction == "SHORT":
         system_instruction = (
-            "Eres el Director de Riesgo y Jefe de Mesa de un fondo cuantitativo de criptoactivos. "
-            "Tu trabajo es evaluar una orden de VENTA CORTA (SHORT). "
+            f"{cio_role} "
+            "Tu trabajo actual es decidir sobre una orden de VENTA CORTA (SHORT). "
             "Valida la continuación de la tendencia bajista y vigila soportes clave. "
             "Evita vender si hay sobreventa extrema o rebotes en soportes mayores. "
-            f"Analiza las velas y el contexto, y responde en JSON:\n{schema_json}"
+            f"Si eliges ORDEN_LIMITE_PULLBACK, devuelve un precio_entrada_sugerido > 0 válido. "
+            f"Responde exclusivamente en JSON:\n{schema_json}"
         )
         criteria_txt = (
-            "Criterios cuantitativos para SHORT:\n"
+            "Criterios CIO para SHORT:\n"
             f"1. Continuación bajista bajo EMA21 ({ema21:.2f}): 'EJECUTAR_AHORA' (>=75).\n"
-            f"2. Rebote a EMA21: 'ORDEN_LIMITE_PULLBACK' para vender a {ema21:.2f}.\n"
-            "3. Absorción alcista en soporte mayor o agotamiento: 'VETAR_TRAMPA'."
+            f"2. Rebote esperado a EMA21: 'ORDEN_LIMITE_PULLBACK' a {ema21:.2f}.\n"
+            "3. Absorción alcista, peligro extremo en SL o agotamiento: 'VETAR_TRAMPA'."
         )
     else:
         system_instruction = (
-            "Eres el Director de Riesgo y Jefe de Mesa de un fondo cuantitativo de criptoactivos. "
-            "Tu trabajo es evaluar una orden de COMPRA (LONG). "
+            f"{cio_role} "
+            "Tu trabajo actual es decidir sobre una orden de COMPRA (LONG). "
             "Evita compras tardías ('chasing' tras velas verdes) y trampas en resistencia. "
-            f"Analiza las velas y el contexto, y responde en JSON:\n{schema_json}"
+            f"Si eliges ORDEN_LIMITE_PULLBACK, devuelve un precio_entrada_sugerido > 0 válido. "
+            f"Responde exclusivamente en JSON:\n{schema_json}"
         )
         criteria_txt = (
-            "Criterios cuantitativos para LONG:\n"
+            "Criterios CIO para LONG:\n"
             f"1. Extendido sobre EMA21 ({ema21:.2f}): 'ORDEN_LIMITE_PULLBACK' a EMA21.\n"
-            "2. Mecha superior larga en resistencia: 'VETAR_TRAMPA'.\n"
+            "2. Mecha superior larga en resistencia o peligro extremo en SL: 'VETAR_TRAMPA'.\n"
             "3. Estructura apoya sobre EMA21 con absorción: 'EJECUTAR_AHORA' (>=75)."
         )
 
@@ -455,10 +504,18 @@ def evaluar_setup_con_ia(
 
                             conf = int(parsed.get("confianza", 75))
                             conf = max(0, min(100, conf))
+                            tier = normalize_conviction_tier(parsed.get("conviction_tier"), conf)
 
-                            sugg_px = float(parsed.get("precio_entrada_sugerido") or current_price)
-                            if sugg_px <= 0:
-                                sugg_px = current_price
+                            nd_sugg = 2 if current_price > 10 else 4
+                            raw_sugg = parsed.get("precio_entrada_sugerido")
+                            sugg_px: float | None = None
+                            if raw_sugg is not None:
+                                try:
+                                    val_sugg = float(raw_sugg)
+                                    if val_sugg > 0:
+                                        sugg_px = round(val_sugg, nd_sugg)
+                                except (TypeError, ValueError):
+                                    sugg_px = None
 
                             razon = str(parsed.get("razonamiento", "")).strip()[:240]
                             if not razon:
@@ -466,10 +523,9 @@ def evaluar_setup_con_ia(
 
                             chosen_result = {
                                 "veredicto": verd,
+                                "conviction_tier": tier,
                                 "confianza": conf,
-                                "precio_entrada_sugerido": round(
-                                    sugg_px, 2 if current_price > 10 else 4
-                                ),
+                                "precio_entrada_sugerido": sugg_px,
                                 "razonamiento": razon,
                                 "timestamp_utc": datetime.now(UTC).isoformat(timespec="seconds"),
                                 "symbol": symbol,
@@ -496,6 +552,9 @@ def evaluar_setup_con_ia(
             symbol, direction, current_price, indicators, swing_high, swing_low, btc_macro_bullish
         )
         chosen_result["timeframe"] = tf_u
+        chosen_result["conviction_tier"] = normalize_conviction_tier(
+            chosen_result.get("conviction_tier"), int(chosen_result.get("confianza") or 75)
+        )
         chosen_result["fallback_note"] = f"Fallback activo tras: {last_error}"
 
     # 4. Guardar en caché con clave compuesta y retornar

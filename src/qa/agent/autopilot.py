@@ -14,6 +14,7 @@ Optimizaciones Cuantitativas Integrales:
 
 from __future__ import annotations
 
+import logging
 import math
 from datetime import UTC, datetime
 from pathlib import Path
@@ -29,7 +30,7 @@ else:
     except ImportError:
         import qa._pandas_compat as pd
 
-from qa.agent.brain import evaluar_setup_con_ia
+from qa.agent.brain import evaluar_setup_con_ia, normalize_conviction_tier
 from qa.agent.capital import (
     load_capital,
     load_costs,
@@ -38,10 +39,11 @@ from qa.agent.capital import (
     realized_pnl_usd,
 )
 from qa.agent.geometry import (
-    adaptive_risk_pct,
     anti_wick_trailing_sl,
     cap_margin_and_size,
+    compute_dynamic_sizing_params,
     fee_roundtrip,
+    validate_pullback_entry,
 )
 from qa.agent.kronos_oracle import (
     combine_kronos_timesfm,
@@ -57,9 +59,11 @@ from qa.agent.skills_engine import (
     update_live_excursions,
 )
 from qa.agent.spot import evaluar_y_gestionar_spot
-from qa.agent.timesfm_oracle import predict_timesfm_horizon
+from qa.agent.timesfm_oracle import predict_timesfm_horizon, should_hard_veto_tail_risk
 from qa.agent.tracker import close_trade, load_trades, open_trade, update_trade
 from qa.features.indicators import adx, rs_is_above_sma
+
+logger = logging.getLogger(__name__)
 
 CRUISE_ELITE = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "SUIUSDT"]
 UNIVERSO = CRUISE_ELITE
@@ -471,32 +475,32 @@ def score_symbol(
 
 
 def calcular_niveles_rr(entry: float, atr14: float, direction: str) -> dict[str, Any]:
-    """Construcción de niveles SL, TP1, TP2 y TP3 para 4H y 1H:
+    """Construcción asimétrica 1:5 de niveles SL, TP1, TP2 y TP3 para 4H:
     - dist_sl = max(1.5 * atr14, 0.015 * entry)
     - LONG:
         sl = entry - dist_sl
-        tp1 = entry + 1.8 * dist_sl  (1.8R)
-        tp2 = entry + 3.0 * dist_sl  (3.0R)
-        tp3 = entry + 4.5 * dist_sl  (4.5R)
+        tp1 = entry + 2.0 * dist_sl  (2.0R -> 25%)
+        tp2 = entry + 3.5 * dist_sl  (3.5R -> 35%)
+        tp3 = entry + 5.0 * dist_sl  (5.0R -> 40% runner)
     - SHORT:
         sl = entry + dist_sl
-        tp1 = entry - 1.8 * dist_sl  (1.8R)
-        tp2 = entry - 3.0 * dist_sl  (3.0R)
-        tp3 = entry - 4.5 * dist_sl  (4.5R)
+        tp1 = entry - 2.0 * dist_sl  (2.0R -> 25%)
+        tp2 = entry - 3.5 * dist_sl  (3.5R -> 35%)
+        tp3 = entry - 5.0 * dist_sl  (5.0R -> 40% runner)
     """
     dist_sl = max(1.5 * atr14, 0.015 * entry)
     if direction == "LONG":
         sl = entry - dist_sl
-        tp1 = entry + 1.8 * dist_sl
-        tp2 = entry + 3.0 * dist_sl
-        tp3 = entry + 4.5 * dist_sl
+        tp1 = entry + 2.0 * dist_sl
+        tp2 = entry + 3.5 * dist_sl
+        tp3 = entry + 5.0 * dist_sl
     else:
         sl = entry + dist_sl
-        tp1 = entry - 1.8 * dist_sl
-        tp2 = entry - 3.0 * dist_sl
-        tp3 = entry - 4.5 * dist_sl
+        tp1 = entry - 2.0 * dist_sl
+        tp2 = entry - 3.5 * dist_sl
+        tp3 = entry - 5.0 * dist_sl
 
-    rr_neto = round(abs(tp2 - entry) / dist_sl, 2)
+    rr_neto = round(abs(tp3 - entry) / dist_sl, 2)
     nd = 4 if entry < 10 else 2
     return {
         "dist_sl": dist_sl,
@@ -510,6 +514,79 @@ def calcular_niveles_rr(entry: float, atr14: float, direction: str) -> dict[str,
         "rr_neto": rr_neto,
         "rr_ratio": f"1 : {rr_neto:.1f}",
     }
+
+
+def _apply_autopilot_partial(
+    root: Path,
+    t: dict[str, Any],
+    costs: dict[str, Any],
+    frac_of_initial: float,
+    exit_px: float,
+    new_sl: float,
+    stage_flag: str,
+    tag: str,
+    notify_type: str,
+    note_txt: str,
+) -> bool:
+    """Ejecuta un cierre parcial proporcional sobre initial_size_usd y actualiza margen/ledger."""
+    size_curr = float(t.get("size_usd", 0.0))
+    if size_curr <= 0:
+        return False
+    init_size = float(t.get("initial_size_usd") or size_curr)
+    part_size = min(size_curr, round(init_size * frac_of_initial, 2))
+    remaining_size = round(max(0.0, size_curr - part_size), 2)
+    is_long = t.get("kind") != "future_short"
+    entry_px = float(t.get("entry_price", exit_px))
+    dir_sign = 1.0 if is_long else -1.0
+    pnl_gross_part = part_size * (exit_px / entry_px - 1.0) * dir_sign if entry_px > 0 else 0.0
+    fees_part = part_size * fee_roundtrip(str(t.get("kind", "future_long")), costs)
+    pnl_net_part = round(pnl_gross_part - fees_part, 2)
+
+    prev_part_pnl = float(t.get("partial_realized_pnl_usd", 0.0))
+    prev_part_fees = float(t.get("partial_fees_usd", 0.0))
+    prev_closed_size = float(t.get("partial_closed_size_usd", 0.0))
+
+    part_exits = list(t.get("partial_exits") or [])
+    part_exits.append(
+        {
+            "ts_utc": datetime.now(UTC).isoformat(timespec="seconds"),
+            "exit_price": exit_px,
+            "closed_size_usd": part_size,
+            "pnl_neto_usd": pnl_net_part,
+            "tag": tag,
+        }
+    )
+
+    lev_num_t = _parse_leverage(t.get("leverage"), 4.0)
+    curr_margin = float(t.get("margin_usd") or (size_curr / lev_num_t))
+    remaining_margin = (
+        round(curr_margin * (remaining_size / size_curr), 2) if size_curr > 0 else 0.0
+    )
+
+    updates_dict: dict[str, Any] = {
+        stage_flag: True,
+        "size_usd": remaining_size,
+        "margin_usd": remaining_margin,
+        "partial_closed_size_usd": round(prev_closed_size + part_size, 2),
+        "partial_realized_pnl_usd": round(prev_part_pnl + pnl_net_part, 2),
+        "partial_fees_usd": round(prev_part_fees + fees_part, 2),
+        "partial_exits": part_exits,
+        "sl": new_sl,
+    }
+    update_trade(root, t["id"], updates=updates_dict, note=note_txt)
+    t.update(updates_dict)
+
+    notify_event(
+        notify_type,
+        {
+            "asset": t.get("asset", ""),
+            "exit_price": exit_px,
+            "pnl_usd": pnl_net_part,
+            "new_sl": new_sl,
+            "remaining_size_usd": remaining_size,
+        },
+    )
+    return True
 
 
 def gestionar_y_ejecutar(
@@ -556,9 +633,11 @@ def gestionar_y_ejecutar(
         is_long = t.get("kind") != "future_short"
         entry_px = float(t.get("entry_price", 0.0))
         sl = float(t.get("sl", 0.0))
-        tp2 = float(t.get("tp", 0.0))
-        tp1 = float(t.get("tp1") or (entry_px + (tp2 - entry_px) * 0.55))
+        tp2 = float(t.get("tp2") or t.get("tp2_price") or t.get("tp") or 0.0)
+        tp3 = float(t.get("tp3") or t.get("tp3_price") or 0.0)
+        tp1 = float(t.get("tp1") or t.get("tp1_price") or (entry_px + (tp2 - entry_px) * 0.55))
         tp1_hit = bool(t.get("tp1_hit", False))
+        tp2_hit = bool(t.get("tp2_hit", False))
 
         # A) Si es una orden PROGRAMADA A FUTURO esperando ejecución
         if order_state == "PENDING_FUTURE":
@@ -725,9 +804,13 @@ def gestionar_y_ejecutar(
                     },
                 )
 
-        # Check TP2 hit (Take Profit final total si aplica)
-        tp2_hit = px >= tp2 if is_long else px <= tp2
-        if tp2 > 0 and tp2_hit:
+        # Check SL hit con Regla Anti-Wick y Salidas en 3 Tramos (TP1 25% -> TP2 35% -> TP3 40%)
+        tp3_trigger = (px >= tp3 if is_long else px <= tp3) if tp3 > 0 else False
+        tp2_trigger = (px >= tp2 if is_long else px <= tp2) if tp2 > 0 else False
+        tp1_trigger = (px >= tp1 if is_long else px <= tp1) if tp1 > 0 else False
+
+        # Trade legacy sin TP3 definido -> cierre total al tocar TP2
+        if tp3 <= 0 and tp2 > 0 and tp2_trigger:
             close_trade(
                 root,
                 t["id"],
@@ -759,13 +842,12 @@ def gestionar_y_ejecutar(
             )
             continue
 
-        # Check SL hit con Regla Anti-Wick: Comprobamos si la vela de 4H cerró bajo el SL
         last_4h_close = (
             float(df_4h_sym["close"].iloc[-1])
             if df_4h_sym is not None and not df_4h_sym.empty
             else px
         )
-        sl_hit = (last_4h_close < sl) if is_long else (last_4h_close > sl)
+        sl_hit = ((last_4h_close < sl) if is_long else (last_4h_close > sl)) and not tp3_trigger
         if sl_hit:
             tag_exit = "CRUISE_PYRAMID_EXIT" if is_pyramided else "CRUISE_STRUCTURAL_SL"
             close_trade(
@@ -799,18 +881,8 @@ def gestionar_y_ejecutar(
             )
             continue
 
-        # Check TP1 hit -> CIERRE PARCIAL REAL DEL 25% + ELEVAR SL CON FILTRO ANTI-WICK (2.2x ATR)
-        tp1_trigger = px >= tp1 if is_long else px <= tp1
+        partial_updated = False
         if tp1_trigger and not tp1_hit:
-            size_curr = float(t.get("size_usd", 0.0))
-            part_size = round(size_curr * 0.25, 2)
-            remaining_size = round(size_curr - part_size, 2)
-            dir_sign = 1.0 if is_long else -1.0
-            pnl_gross_part = part_size * (tp1 / entry_px - 1.0) * dir_sign
-            fees_part = part_size * fee_roundtrip(str(t.get("kind", "future_long")), costs)
-            pnl_net_part = round(pnl_gross_part - fees_part, 2)
-
-            # Cálculo de Stop Loss protector Anti-Wick Tendencial (2.2x ATR)
             new_sl = anti_wick_trailing_sl(
                 entry=entry_px,
                 current_sl=sl,
@@ -819,62 +891,93 @@ def gestionar_y_ejecutar(
                 direction="LONG" if is_long else "SHORT",
                 atr_mult=2.2,
             )
-
-            prev_part_pnl = float(t.get("partial_realized_pnl_usd", 0.0))
-            prev_part_fees = float(t.get("partial_fees_usd", 0.0))
-            prev_closed_size = float(t.get("partial_closed_size_usd", 0.0))
-
-            part_exits = list(t.get("partial_exits") or [])
-            part_exits.append(
-                {
-                    "ts_utc": datetime.now(UTC).isoformat(timespec="seconds"),
-                    "exit_price": tp1,
-                    "closed_size_usd": part_size,
-                    "pnl_neto_usd": pnl_net_part,
-                    "tag": "TP1_PARTIAL_25",
-                }
-            )
-
-            lev_num_t = _parse_leverage(t.get("leverage"), 4.0)
-            curr_margin = float(t.get("margin_usd") or (size_curr / lev_num_t))
-            remaining_margin = (
-                round(curr_margin * (remaining_size / size_curr), 2) if size_curr > 0 else 0.0
-            )
-
-            updates_dict: dict[str, Any] = {
-                "tp1_hit": True,
-                "size_usd": remaining_size,
-                "margin_usd": remaining_margin,
-                "partial_closed_size_usd": round(prev_closed_size + part_size, 2),
-                "partial_realized_pnl_usd": round(prev_part_pnl + pnl_net_part, 2),
-                "partial_fees_usd": round(prev_part_fees + fees_part, 2),
-                "partial_exits": part_exits,
-                "sl": new_sl,
-            }
-
-            update_trade(
+            if _apply_autopilot_partial(
                 root,
-                t["id"],
-                updates=updates_dict,
-                note=(
-                    f"🎯 TP1 Alcanzado @ {tp1}. Cierre parcial del 25% (+${pnl_net_part} USD). "
+                t,
+                costs,
+                frac_of_initial=0.25,
+                exit_px=tp1,
+                new_sl=new_sl,
+                stage_flag="tp1_hit",
+                tag="TP1_PARTIAL_25",
+                notify_type="TP1_PARTIAL",
+                note_txt=(
+                    f"🎯 TP1 Alcanzado @ {tp1}. Cierre parcial del 25%. "
                     f"Stop Loss tendencial anclado a {new_sl} (2.2x ATR)."
                 ),
-            )
-            t.update(updates_dict)
+            ):
+                sl = new_sl
+                tp1_hit = True
+                partial_updated = True
 
+        if tp3 > 0 and tp2_trigger and not tp2_hit:
+            trail_cand = anti_wick_trailing_sl(
+                entry=entry_px,
+                current_sl=sl,
+                current_price=px,
+                atr14=atr_trade,
+                direction="LONG" if is_long else "SHORT",
+                atr_mult=2.2,
+            )
+            if is_long:
+                sl_tp2 = max(sl, tp1 if tp1 > 0 else sl, trail_cand)
+            else:
+                base_floor = min(sl, tp1) if (sl > 0 and tp1 > 0) else (tp1 if tp1 > 0 else sl)
+                sl_tp2 = min(base_floor, trail_cand) if base_floor > 0 else trail_cand
+            if _apply_autopilot_partial(
+                root,
+                t,
+                costs,
+                frac_of_initial=0.35,
+                exit_px=tp2,
+                new_sl=sl_tp2,
+                stage_flag="tp2_hit",
+                tag="TP2_PARTIAL_35",
+                notify_type="TP2_PARTIAL",
+                note_txt=(
+                    f"🎯 TP2 Alcanzado @ {tp2}. Cierre parcial del 35% (40% runner). "
+                    f"Stop Loss asegurado a {sl_tp2}."
+                ),
+            ):
+                sl = sl_tp2
+                tp2_hit = True
+                partial_updated = True
+
+        if tp3 > 0 and tp3_trigger:
+            close_trade(
+                root,
+                t["id"],
+                exit_price=tp3,
+                note=f"TP3 (+5.0R) Alcanzado con éxito @ {tp3} (precio vivo {px})",
+                tag="TP3_EXIT",
+            )
+            cerradas_ahora.append(t["id"])
+            t["status"] = "closed"
+            t["exit_price"] = tp3
+            rpnl = realized_pnl_usd(t, costs)
+            record_postmortem(root, t, tp3, rpnl["pnl_neto_usd"])
+            r_mult = (
+                round(rpnl["pnl_neto_usd"] / float(t.get("risk_usd", 15.0)), 2)
+                if float(t.get("risk_usd", 0.0)) > 0
+                else 0.0
+            )
             notify_event(
-                "TP1_PARTIAL",
+                "TRADE_CLOSED",
                 {
                     "asset": sym,
-                    "exit_price": tp1,
-                    "pnl_usd": pnl_net_part,
-                    "new_sl": new_sl,
-                    "remaining_size_usd": remaining_size,
+                    "tag": "TP3_EXIT",
+                    "exit_price": tp3,
+                    "pnl_neto_usd": rpnl["pnl_neto_usd"],
+                    "pnl_pct": rpnl["pnl_pct"],
+                    "r_multiplo": r_mult,
+                    "note": (
+                        f"Salida exitosa en TP3 (+5.0R). PnL neto: +${rpnl['pnl_neto_usd']} USD"
+                    ),
                 },
             )
+            continue
 
-        elif tp1_hit:
+        if not partial_updated and (tp1_hit or tp2_hit):
             # Trailing dinámico continuo de tendencia con filtro Anti-Wick (2.2x ATR)
             cand_sl = anti_wick_trailing_sl(
                 entry=entry_px,
@@ -980,44 +1083,63 @@ def gestionar_y_ejecutar(
         px_real = prices.get(s, sc_4h.get("price", 0.0))
         sc_4h["price"] = px_real
 
-        # Evaluación de Oráculos (Kronos + TimesFM 2.5 consultivo) y Jefe de Mesa IA
+        # Evaluación de Oráculos (Kronos + TimesFM 2.5 hard-veto TAIL_P20_BUF_05) y Gemini CIO
         df_4h_s = frames.get("4h")
         kronos_4h = predict_kline_horizon(df_4h_s, symbol=s, timeframe="4h", horizon=6)
         timesfm_4h = predict_timesfm_horizon(
             df_4h_s, symbol=s, timeframe="4h", horizon=6, root=root
         )
         cand_dir = str(sc_4h.get("direction", "LONG"))
-        cand_sl_est = float(sc_4h.get("atr14") or px_real * 0.02) * 1.5
-        cand_sl = (px_real - cand_sl_est) if cand_dir != "SHORT" else (px_real + cand_sl_est)
+        if cand_dir == "NEUTRAL":
+            cand_dir = "SHORT" if not btc_macro_bull else "LONG"
+        cand_atr = float(sc_4h.get("atr14") or px_real * 0.02)
+        cand_geom = calcular_niveles_rr(px_real, cand_atr, cand_dir)
+        cand_sl = float(cand_geom["sl"])
         ensemble_4h = combine_kronos_timesfm(kronos_4h, timesfm_4h, cand_dir, px_real, cand_sl)
-        sw_high = (
-            float(df_4h_s["high"].iloc[-15:].max())
-            if df_4h_s is not None and len(df_4h_s) >= 5
-            else px_real * 1.03
+
+        veto_tail, veto_reason = should_hard_veto_tail_risk(
+            timesfm_4h, cand_dir, px_real, cand_sl
         )
-        sw_low = (
-            float(df_4h_s["low"].iloc[-15:].min())
-            if df_4h_s is not None and len(df_4h_s) >= 5
-            else px_real * 0.97
-        )
-        news_titles = (
-            [getattr(n, "title", str(n)) for n in news_headlines] if news_headlines else None
-        )
-        ai_eval = evaluar_setup_con_ia(
-            symbol=s,
-            direction=cand_dir,
-            current_price=px_real,
-            indicators=sc_4h.get("ind", {}).get("4h", {}),
-            swing_high=sw_high,
-            swing_low=sw_low,
-            btc_macro_bullish=btc_macro_bull,
-            news_headlines=news_titles,
-            klines_4h=df_4h_s,
-            root=root,
-            kronos_forecast=kronos_4h,
-            timeframe="4h",
-            timesfm_context=ensemble_4h,
-        )
+        if veto_tail:
+            logger.info("[AUTOPILOT][VETO] %s (%s): %s", s, cand_dir, veto_reason)
+            ai_eval: dict[str, Any] = {
+                "veredicto": "VETAR_TRAMPA",
+                "conviction_tier": "BAJA",
+                "confianza": 0,
+                "precio_entrada_sugerido": None,
+                "razonamiento": veto_reason[:240],
+                "model_used": "timesfm_tail_veto",
+                "tail_veto": True,
+            }
+        else:
+            sw_high = (
+                float(df_4h_s["high"].iloc[-15:].max())
+                if df_4h_s is not None and len(df_4h_s) >= 5
+                else px_real * 1.03
+            )
+            sw_low = (
+                float(df_4h_s["low"].iloc[-15:].min())
+                if df_4h_s is not None and len(df_4h_s) >= 5
+                else px_real * 0.97
+            )
+            news_titles = (
+                [getattr(n, "title", str(n)) for n in news_headlines] if news_headlines else None
+            )
+            ai_eval = evaluar_setup_con_ia(
+                symbol=s,
+                direction=cand_dir,
+                current_price=px_real,
+                indicators=sc_4h.get("ind", {}).get("4h", {}),
+                swing_high=sw_high,
+                swing_low=sw_low,
+                btc_macro_bullish=btc_macro_bull,
+                news_headlines=news_titles,
+                klines_4h=df_4h_s,
+                root=root,
+                kronos_forecast=kronos_4h,
+                timeframe="4h",
+                timesfm_context=ensemble_4h,
+            )
         sc_4h["ai_verdict"] = ai_eval
         sc_4h["kronos_4h"] = kronos_4h
         sc_4h["timesfm_4h"] = timesfm_4h
@@ -1038,6 +1160,8 @@ def gestionar_y_ejecutar(
             sc_tf["timeframe"] = tf
             sc_tf["ai_verdict"] = ai_eval
             sc_tf["kronos_4h"] = kronos_4h
+            sc_tf["timesfm_4h"] = timesfm_4h
+            sc_tf["timesfm_ensemble"] = ensemble_4h
             candidates_pool.append(sc_tf)
 
     nuevas_abiertas: list[dict[str, Any]] = []
@@ -1067,8 +1191,6 @@ def gestionar_y_ejecutar(
                 continue
 
             tf = p_cfg["tf"]
-            lev = p_cfg["lev"]
-            lev_num = p_cfg["ln"]
 
             cand = next(
                 (c for c in candidates_pool if c["sym"] == sym and c["timeframe"] == tf),
@@ -1083,35 +1205,35 @@ def gestionar_y_ejecutar(
             tech_score = float(cand.get("score", 50.0))
             reason = cand.get("reason", "Alineación cuantitativa multi-indicador")
             atr14 = float(cand.get("atr14", px * 0.02))
-            atr_mean = float(cand.get("atr_mean", atr14))
             nd = 4 if px < 10 else 2
             ema21_val = float(cand.get("ema21", px))
 
-            # 1. EVALUACIÓN Y PONDERACIÓN DEL JEFE DE MESA IA
+            # 1. DECISIÓN GOBERNADA POR GEMINI CIO Y FRENO TAIL_P20_BUF_05
             ai_eval = cand.get("ai_verdict") or scores_dict.get(sym, {}).get("ai_verdict") or {}
-            ai_verdict_tipo = ai_eval.get("veredicto", "EJECUTAR_AHORA")
+            if ai_eval.get("tail_veto"):
+                continue
+
+            ai_verdict_tipo = str(ai_eval.get("veredicto", "EJECUTAR_AHORA")).upper().strip()
             ai_confianza = int(ai_eval.get("confianza", 78))
+            ai_conviction_tier = normalize_conviction_tier(
+                ai_eval.get("conviction_tier"), ai_confianza
+            )
             ai_razon = str(ai_eval.get("razonamiento", ""))
 
             kronos_fc = cand.get("kronos_4h") or scores_dict.get(sym, {}).get("kronos_4h") or {}
+            timesfm_fc = cand.get("timesfm_4h") or scores_dict.get(sym, {}).get("timesfm_4h")
             k_bull_prob = float(kronos_fc.get("bullish_prob", 50.0))
             kronos_dir_prob = k_bull_prob if direction == "LONG" else (100.0 - k_bull_prob)
 
-            # 2. PUNTAJE DE SINERGIA ACTIVA UNIFICADA (0-100)
-            # 35% Oráculo Kronos + 35% Estructura Técnica + 30% Gemini IA
-            ai_weight_val = float(ai_confianza)
+            # Telemetría informativa de confluencia (no bloquea por fórmula rígida)
             combined_score = round(
-                0.35 * kronos_dir_prob + 0.35 * tech_score + 0.30 * ai_weight_val, 1
+                0.35 * kronos_dir_prob + 0.35 * tech_score + 0.30 * float(ai_confianza), 1
             )
             cand["combined_conviction_score"] = combined_score
             cand["score"] = combined_score
             score = combined_score
 
-            # Umbral de disparo ágil reducido a Score >= 55
-            if score < 55:
-                continue
-
-            # Prohibir abrir SHORT si la IA advierte trampa, rebote alcista o sobreventa extrema
+            # Bloqueo directo por veredicto CIO (VETAR_TRAMPA o agotamiento SHORT)
             if direction == "SHORT":
                 r_low = ai_razon.lower()
                 if (
@@ -1126,8 +1248,7 @@ def gestionar_y_ejecutar(
 
             model_lbl = ai_eval.get("model_used", "Gemini")
 
-            # 3. EJECUCIÓN DIRECTA SIN PARÁLISIS (INSTANTE vs LÍMITE CERCANA 0.25x ATR)
-            # Preferir siempre apertura activa de inmediato (OPEN / ⚡ AL INSTANTE)
+            # 2. DETERMINACIÓN DE ENTRADA (Respetando ORDEN_LIMITE_PULLBACK de Gemini CIO)
             ens_info = cand.get("timesfm_ensemble") or scores_dict.get(sym, {}).get(
                 "timesfm_ensemble"
             )
@@ -1135,9 +1256,29 @@ def gestionar_y_ejecutar(
             if isinstance(ens_info, dict) and ens_info.get("ensemble_status") != "KRONOS_ONLY":
                 ens_note = f" [Ensamble: {ens_info.get('ensemble_status')}]"
 
+            base_geom = calcular_niveles_rr(px, atr14, direction)
+            valid_pullback = (
+                validate_pullback_entry(
+                    ai_eval.get("precio_entrada_sugerido"),
+                    direction,
+                    px,
+                    float(base_geom["sl"]),
+                )
+                if ai_verdict_tipo == "ORDEN_LIMITE_PULLBACK"
+                else None
+            )
+
             dist_ema21 = abs(px - ema21_val) / (ema21_val + 1e-9)
-            if dist_ema21 > 0.05:
-                # Si está sobre-extendido > 5%, orden límite a solo 0.25x ATR para llenado veloz
+            if valid_pullback is not None:
+                mode = "FUTURO"
+                order_state = "PENDING_FUTURE"
+                target_px = round(valid_pullback, nd)
+                entry_px = target_px
+                target_entry = target_px
+                geom = calcular_niveles_rr(target_px, atr14, direction)
+                rr_n = geom["rr_neto"]
+                limit_lbl = f"Límite CIO ({target_px})"
+            elif dist_ema21 > 0.05:
                 mode = "FUTURO"
                 order_state = "PENDING_FUTURE"
                 offset_atr = 0.25 * atr14
@@ -1146,25 +1287,15 @@ def gestionar_y_ejecutar(
                 target_entry = target_px
                 geom = calcular_niveles_rr(target_px, atr14, direction)
                 rr_n = geom["rr_neto"]
-                thesis_txt = (
-                    f"🎯 PROGRAMADA {direction} {lev} ({tf.upper()}) · Pullback a 0.25x ATR "
-                    f"({target_px}) · Score {score:.0f}/100 [Kronos {kronos_dir_prob:.0f}% · "
-                    f"Tech {tech_score:.0f} · IA {ai_confianza}%]{ens_note} · R:R {rr_n}x · "
-                    f"[🧠 IA {model_lbl}: {ai_razon}]"
-                )
+                limit_lbl = f"Pullback 0.25x ATR ({target_px})"
             else:
                 mode = "INSTANTE"
                 entry_px = px
                 order_state = "ACTIVE"
                 target_entry = None
-                geom = calcular_niveles_rr(entry_px, atr14, direction)
+                geom = base_geom
                 rr_n = geom["rr_neto"]
-                thesis_txt = (
-                    f"⚡ AL INSTANTE {direction} {lev} ({tf.upper()}) · Sinergia Activa "
-                    f"Score {score:.0f}/100 [Kronos {kronos_dir_prob:.0f}% · "
-                    f"Tech {tech_score:.0f} · IA {ai_confianza}%]{ens_note} · {reason} · "
-                    f"R:R {rr_n}x · [🧠 IA {model_lbl}: {ai_razon}]"
-                )
+                limit_lbl = ""
 
             sl = geom["sl"]
             tp1 = geom["tp1"]
@@ -1176,17 +1307,39 @@ def gestionar_y_ejecutar(
             rr_neto = geom["rr_neto"]
             rr_ratio = geom["rr_ratio"]
 
-            # Dimensionamiento Dinámico con Factor de Momentum (40/25/25/10)
+            veto_tail_final, veto_reason_final = should_hard_veto_tail_risk(
+                timesfm_fc, direction, entry_px, float(sl)
+            )
+            if veto_tail_final:
+                logger.info("[AUTOPILOT][VETO] %s (%s): %s", sym, direction, veto_reason_final)
+                continue
+
+            # 3. APALANCAMIENTO ROTATIVO 5x-20x Y RIESGO VARIABLE CON GUARDA ANTILIQUIDACIÓN
             w_sym = momentum_weights.get(sym, 0.25)
             w_factor = w_sym / 0.25
-            risk_pct_adapt = adaptive_risk_pct(
-                base_risk=BASE_RISK_PCT,
-                score=score,
-                current_atr=atr14,
-                mean_atr=atr_mean,
-                min_risk=0.02,
-                max_risk=0.05,
-            ) * w_factor
+            risk_pct_adapt, lev_num, _, _ = compute_dynamic_sizing_params(
+                conviction_tier=ai_conviction_tier,
+                entry_price=entry_px,
+                sl_price=float(sl),
+                w_factor=w_factor,
+            )
+            lev = f"{lev_num}x"
+            if mode == "FUTURO":
+                thesis_txt = (
+                    f"🎯 PROGRAMADA {direction} {lev} ({tf.upper()}) · {limit_lbl} · "
+                    f"CIO {ai_conviction_tier} · Score {score:.0f}/100 "
+                    f"[Kronos {kronos_dir_prob:.0f}% · Tech {tech_score:.0f} · "
+                    f"IA {ai_confianza}%]{ens_note} · R:R {rr_n}x · "
+                    f"[🧠 IA {model_lbl}: {ai_razon}]"
+                )
+            else:
+                thesis_txt = (
+                    f"⚡ AL INSTANTE {direction} {lev} ({tf.upper()}) · "
+                    f"CIO {ai_conviction_tier} · Score {score:.0f}/100 "
+                    f"[Kronos {kronos_dir_prob:.0f}% · Tech {tech_score:.0f} · "
+                    f"IA {ai_confianza}%]{ens_note} · {reason} · R:R {rr_n}x · "
+                    f"[🧠 IA {model_lbl}: {ai_razon}]"
+                )
             riesgo_usd = capital_total * risk_pct_adapt
 
             # Control inquebrantable de Portfolio Heat <= effective_max_heat_pct
@@ -1256,7 +1409,7 @@ def gestionar_y_ejecutar(
                 entry_price=entry_px,
                 size_usd=tamano_usd,
                 sl=sl,
-                tp=tp2,
+                tp=tp3,
                 note=thesis_txt,
                 example=False,
                 tag="FUTURES_M63",
@@ -1285,6 +1438,7 @@ def gestionar_y_ejecutar(
                 ai_verdict=ai_verdict_tipo,
                 ai_confidence=ai_confianza,
                 ai_model=ai_model_used,
+                conviction_tier=ai_conviction_tier,
             )
             trade_rec["tp1"] = tp1
             trade_rec["tp2"] = tp2
@@ -1294,6 +1448,7 @@ def gestionar_y_ejecutar(
             trade_rec["tp3_price"] = tp3_px
             trade_rec["rr_ratio"] = rr_ratio
             trade_rec["leverage"] = lev
+            trade_rec["conviction_tier"] = ai_conviction_tier
             trade_rec["margin_usd"] = margen_usd
             trade_rec["risk_usd"] = riesgo_usd
             trade_rec["rr_neto"] = rr_neto
