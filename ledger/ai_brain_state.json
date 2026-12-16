@@ -1,1 +1,51 @@
-{}
+{
+  "BTCUSDT|SHORT|4H": {
+    "veredicto": "ORDEN_LIMITE_PULLBACK",
+    "conviction_tier": "ALTA",
+    "confianza": 78,
+    "precio_entrada_sugerido": 45451.92,
+    "razonamiento": "Venta corta extendida -4.4% bajo EMA21. Esperar retroceso correctivo a 45451.92 para entrar con mejor R:R.",
+    "timestamp_utc": "2026-12-16T19:09:16+00:00",
+    "symbol": "BTCUSDT",
+    "direction": "SHORT",
+    "model_used": "local_heuristics",
+    "timeframe": "4H",
+    "fallback_note": "Fallback activo tras: HTTP 402: {\n  \"error\": {\n    \"code\": 402,\n    \"message\": \"Your prepayment credits are depleted. Please go to AI Studio at https://"
+  },
+  "SPOT|BTCUSDT|1W|TRANCHE_1": {
+    "veredicto": "COMPRAR_TRAMO",
+    "conviction_tier": "MEDIA",
+    "confianza": 68,
+    "razonamiento": "Acumulación Spot tramo 1 validada en zona fija (convicción MEDIA, RSI 19.9).",
+    "timestamp_utc": "2026-12-16T19:09:21+00:00",
+    "symbol": "BTCUSDT",
+    "timeframe": "1W",
+    "tranche": 1,
+    "model_used": "local_heuristics",
+    "fallback_note": "Fallback activo tras: HTTP 402: {\n  \"error\": {\n    \"code\": 402,\n    \"message\": \"Your prepayment credits are depleted. Please go to AI Studio at https://"
+  },
+  "SPOT|ETHUSDT|1D|TRANCHE_1": {
+    "veredicto": "COMPRAR_TRAMO",
+    "conviction_tier": "MEDIA",
+    "confianza": 62,
+    "razonamiento": "Acumulación Spot tramo 1 validada en zona fija (convicción MEDIA, RSI 30.2).",
+    "timestamp_utc": "2026-12-16T19:09:23+00:00",
+    "symbol": "ETHUSDT",
+    "timeframe": "1D",
+    "tranche": 1,
+    "model_used": "local_heuristics",
+    "fallback_note": "Fallback activo tras: HTTP 402: {\n  \"error\": {\n    \"code\": 402,\n    \"message\": \"Your prepayment credits are depleted. Please go to AI Studio at https://"
+  },
+  "SPOT|SOLUSDT|1D|TRANCHE_1": {
+    "veredicto": "COMPRAR_TRAMO",
+    "conviction_tier": "MEDIA",
+    "confianza": 68,
+    "razonamiento": "Acumulación Spot tramo 1 validada en zona fija (convicción MEDIA, RSI 24.0).",
+    "timestamp_utc": "2026-12-16T19:09:24+00:00",
+    "symbol": "SOLUSDT",
+    "timeframe": "1D",
+    "tranche": 1,
+    "model_used": "local_heuristics",
+    "fallback_note": "Fallback activo tras: HTTP 402: {\n  \"error\": {\n    \"code\": 402,\n    \"message\": \"Your prepayment credits are depleted. Please go to AI Studio at https://"
+  }
+}
