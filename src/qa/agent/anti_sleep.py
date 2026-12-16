@@ -13,10 +13,11 @@ import sys
 
 def prevent_windows_sleep() -> bool:
     """Evita la suspensión de Windows manteniendo la CPU activa de forma continua."""
-    if sys.platform == "win32":
+    windll = getattr(ctypes, "windll", None)
+    if sys.platform == "win32" and windll is not None:
         try:
             # ES_CONTINUOUS (0x80000000) | ES_SYSTEM_REQUIRED (0x00000001)
-            ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)
+            windll.kernel32.SetThreadExecutionState(0x80000001)
             return True
         except Exception:
             return False
@@ -25,10 +26,11 @@ def prevent_windows_sleep() -> bool:
 
 def restore_windows_sleep() -> bool:
     """Restaura el comportamiento normal de suspensión del sistema."""
-    if sys.platform == "win32":
+    windll = getattr(ctypes, "windll", None)
+    if sys.platform == "win32" and windll is not None:
         try:
             # ES_CONTINUOUS (0x80000000)
-            ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)
+            windll.kernel32.SetThreadExecutionState(0x80000000)
             return True
         except Exception:
             return False

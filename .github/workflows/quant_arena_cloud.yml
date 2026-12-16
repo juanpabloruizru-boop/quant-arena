@@ -57,15 +57,15 @@ jobs:
         run: |
           python -m qa.cli agent run
 
-      - name: Commit and Push Ledger & Dashboard State
+      - name: Commit and Push Ledger State
         run: |
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
-          git add ledger/ reports/dashboard/index.html || true
+          git add ledger/ || true
           if git diff --staged --quiet; then
-            echo "Sin cambios en el ledger o dashboard para commitear."
+            echo "Sin cambios en el ledger para commitear."
           else
-            git commit -m "chore(cloud): auto-update ledger & dashboard [skip ci]"
+            git commit -m "chore(cloud): auto-update ledger [skip ci]"
             git pull --rebase origin main || true
             git push origin main
           fi

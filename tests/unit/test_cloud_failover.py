@@ -76,7 +76,7 @@ def test_live_funding_neutral_fallback_on_451() -> None:
             return {"symbol": sym, "price": "102.0"}
         return original_get_json(self, base_url, path, params)
 
-    BinancePublicClient.get_json = mock_get_json  # type: ignore[assignment]
+    BinancePublicClient.get_json = mock_get_json  # type: ignore[method-assign]
     try:
         live = fetch_live(["BTCUSDT"])
         assert "BTCUSDT" in live["klines"]
@@ -95,7 +95,7 @@ def test_live_funding_neutral_fallback_on_451() -> None:
         assert prem["last_funding_rate"] == 0.0001
         assert prem["mark_price"] == 102.0
     finally:
-        BinancePublicClient.get_json = original_get_json  # type: ignore[assignment]
+        BinancePublicClient.get_json = original_get_json  # type: ignore[method-assign]
 
 
 def test_fetch_prices_failover() -> None:
@@ -118,10 +118,10 @@ def test_fetch_prices_failover() -> None:
         self._min_interval = 0.0
         self._client.get = MagicMock(side_effect=mock_get)  # type: ignore[method-assign]
 
-    BinancePublicClient.__init__ = mock_init  # type: ignore[assignment]
+    BinancePublicClient.__init__ = mock_init  # type: ignore[method-assign]
     try:
         prices = fetch_prices(["BTCUSDT", "ETHUSDT"])
         assert prices["BTCUSDT"] == 75000.0
         assert prices["ETHUSDT"] == 2500.0
     finally:
-        BinancePublicClient.__init__ = original_init  # type: ignore[assignment]
+        BinancePublicClient.__init__ = original_init  # type: ignore[method-assign]

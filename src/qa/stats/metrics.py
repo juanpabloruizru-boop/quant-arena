@@ -49,7 +49,7 @@ def drawdown_series(returns: NDArray[np.floating[Any]]) -> F64:
 
 def max_drawdown(returns: NDArray[np.floating[Any]]) -> float:
     d = drawdown_series(returns)
-    return float(d.max()) if d.size else 0.0
+    return float(np.max(d)) if d.size else 0.0
 
 
 def calmar(returns: NDArray[np.floating[Any]], periods: float = PERIODS_PER_YEAR) -> float:

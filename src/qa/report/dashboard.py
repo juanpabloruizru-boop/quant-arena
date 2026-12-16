@@ -2156,7 +2156,7 @@ def _seccion_macro_noticias(
     if feed_status:
         p.append("<div class='card-t' style='margin:12px 0 6px'>Fuentes</div><div class='feeds'>")
         for name, st in feed_status.items():
-            ok = str(st).lower() == "ok"
+            ok = str(st).strip().lower().startswith("ok")
             p.append(f"<span class='badge {'b-ok' if ok else 'b-warn'}'>{'●' if ok else '○'} {_esc(name)}</span>")
         p.append("</div>")
     p.append("<div class='card-t' style='margin:14px 0 6px'>Choques técnicos activos</div>")
@@ -2595,7 +2595,7 @@ def _seccion_kronos_oracle(states: dict[str, Any]) -> list[str]:
         try:
             from qa.agent.kronos_oracle import evaluate_kronos_multi_horizon
 
-            kronos_data = evaluate_kronos_multi_horizon({}, CRUISE_ELITE)
+            kronos_data = evaluate_kronos_multi_horizon({}, list(CRUISE_ELITE))
         except Exception:
             kronos_data = {}
 
@@ -2839,6 +2839,16 @@ def _render_clean_active_trades_table(
     return p
 
 
+def _trade_pnl_usd(tr: dict[str, Any]) -> float:
+    """Resuelve el PnL neto realizado evitando Any/None en cierres heterogéneos."""
+    val = tr.get("pnl_neto_usd")
+    if val is None:
+        val = tr.get("pnl_usd")
+    if val is None:
+        val = tr.get("realized_pnl_usd", 0.0)
+    return float(val if val is not None else 0.0)
+
+
 def _render_clean_closed_trades_table(
     closed_trades: list[dict[str, Any]],
     empty_msg: str,
@@ -2881,7 +2891,7 @@ def _render_clean_closed_trades_table(
 
         entry_px = float(tr.get("entry_price") or tr.get("entry") or 0.0)
         exit_px = float(tr.get("exit_price") or tr.get("exit") or 0.0)
-        pnl = float(tr.get("pnl_neto_usd") if tr.get("pnl_neto_usd") is not None else (tr.get("pnl_usd") if tr.get("pnl_usd") is not None else tr.get("realized_pnl_usd", 0.0)))
+        pnl = _trade_pnl_usd(tr)
 
         r_mult_raw = tr.get("r_multiplo", tr.get("r_mult"))
         if r_mult_raw not in (None, "—", ""):
@@ -3258,7 +3268,7 @@ def _bloque_dummies(
     )
 
     def _t_pnl(t: dict[str, Any]) -> float:
-        return float(t.get("pnl_neto_usd") if t.get("pnl_neto_usd") is not None else (t.get("pnl_usd") if t.get("pnl_usd") is not None else t.get("realized_pnl_usd", 0.0)))
+        return _trade_pnl_usd(t)
 
     win_4h = sum(1 for t in closed_4h if _t_pnl(t) > 0)
     win_rate_4h = (win_4h / len(closed_4h) * 100.0) if closed_4h else 0.0
@@ -3359,7 +3369,7 @@ def _bloque_isolated_futures(
 
     open_4h = [t for t in (trades_diag or []) if t.get("status") == "open"]
     closed_4h = [t for t in (trades_diag or []) if t.get("status") == "closed" or t.get("order_state") == "CLOSED"]
-    win_4h = sum(1 for t in closed_4h if float(t.get("pnl_neto_usd") if t.get("pnl_neto_usd") is not None else (t.get("pnl_usd") if t.get("pnl_usd") is not None else t.get("realized_pnl_usd", 0.0))) > 0)
+    win_4h = sum(1 for t in closed_4h if _trade_pnl_usd(t) > 0)
     win_rate_4h = (win_4h / len(closed_4h) * 100.0) if closed_4h else 0.0
 
     prices = states.get("prices") or {}
@@ -3449,16 +3459,13 @@ def _bloque_isolated_sniper(
     flotante_1h = float(sniper_eq.get("floating_pnl", 0.0))
     realizado_1h = float(sniper_eq.get("realized_pnl", 0.0))
     if realizado_1h == 0.0 and closed_1h:
-        realizado_1h = sum(
-            float(t.get("pnl_neto_usd") if t.get("pnl_neto_usd") is not None else (t.get("pnl_usd") if t.get("pnl_usd") is not None else t.get("realized_pnl_usd", 0.0)))
-            for t in closed_1h
-        )
+        realizado_1h = sum(_trade_pnl_usd(t) for t in closed_1h)
     pnl_1h = flotante_1h + realizado_1h
     pnl_1h_pct = (pnl_1h / 1000.0) * 100.0
     cls_1h = "pos" if pnl_1h >= 0 else "neg"
     sgn_1h = "+" if pnl_1h >= 0 else ""
 
-    win_1h = sum(1 for t in closed_1h if float(t.get("pnl_neto_usd") if t.get("pnl_neto_usd") is not None else (t.get("pnl_usd") if t.get("pnl_usd") is not None else t.get("realized_pnl_usd", 0.0))) > 0)
+    win_1h = sum(1 for t in closed_1h if _trade_pnl_usd(t) > 0)
     win_rate_1h = (win_1h / len(closed_1h) * 100.0) if closed_1h else 0.0
 
     p: list[str] = []

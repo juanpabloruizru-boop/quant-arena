@@ -102,7 +102,8 @@ def load_sniper_trades(root: Path | None = None) -> list[dict[str, Any]]:
             trades[tid]["close_reason"] = rec.get("note", "")
             risk = float(trades[tid].get("risk_usd", 20.0))
             r_fallback = round(pnl_val / risk, 2) if risk > 0 else -1.0
-            trades[tid]["r_multiplo"] = rec.get("r_multiplo") or r_fallback
+            r_rec = rec.get("r_multiplo")
+            trades[tid]["r_multiplo"] = r_rec if r_rec is not None else r_fallback
 
     for t in trades.values():
         t.setdefault("status", "open")
@@ -277,12 +278,14 @@ def compute_sniper_equity(
 
     for t in trades:
         if t.get("status") == "closed":
+            # En cierres totales, pnl_neto_usd ya integra cualquier cierre parcial previo.
             p = float(t.get("pnl_neto_usd") or 0.0)
             realized_pnl += p
             closed_count += 1
             if p > 0:
                 wins += 1
         elif t.get("status") == "open":
+            realized_pnl += float(t.get("partial_realized_pnl_usd") or 0.0)
             sym = t.get("asset", "")
             px = live_prices.get(sym, float(t.get("entry_price", 0.0)))
             entry = float(t.get("entry_price", 0.0))
@@ -576,7 +579,7 @@ def evaluar_y_gestionar_sniper(
     try:
         costs = load_costs(root)
     except Exception:
-        costs = {"future_long": {"taker": 0.0005}, "future_short": {"taker": 0.0005}}
+        costs = {"spot": {"taker_fee": 0.001}, "perp_usdm": {"taker_fee": 0.0005}}
     trades = load_sniper_trades(root)
     open_trades = [t for t in trades if t.get("status") == "open"]
     cerradas_ahora: list[str] = []
@@ -588,14 +591,17 @@ def evaluar_y_gestionar_sniper(
         if px <= 0:
             continue
 
-        # Actualizar MFE y MAE en vivo
+        # Actualizar MFE y MAE en vivo (persistir solo si hay cambio real)
+        prev_mfe = float(t.get("mfe_r", 0.0))
+        prev_mae = float(t.get("mae_r", 0.0))
         update_live_excursions(t, px)
-        update_sniper_trade(
-            root,
-            t["id"],
-            {"mfe_r": t["mfe_r"], "mae_r": t["mae_r"]},
-            note="Actualización telemetría MFE/MAE",
-        )
+        if t["mfe_r"] != prev_mfe or t["mae_r"] != prev_mae:
+            update_sniper_trade(
+                root,
+                t["id"],
+                {"mfe_r": t["mfe_r"], "mae_r": t["mae_r"]},
+                note="Actualización telemetría MFE/MAE",
+            )
 
         entry = float(t.get("entry_price", px))
         sl = float(t.get("sl", entry * 0.98))
@@ -608,31 +614,36 @@ def evaluar_y_gestionar_sniper(
         tp2_reached = px >= tp2 if is_long else px <= tp2
         if tp2 > 0 and tp2_reached:
             sz_curr = float(t.get("size_usd", 0.0))
+            init_sz = float(t.get("initial_size_usd") or sz_curr)
             ratio = (tp2 / entry) - 1.0 if is_long else 1.0 - (tp2 / entry)
             pnl_bruto = sz_curr * ratio
             fees = sz_curr * fee_roundtrip("future_long", costs)
-            pnl_net = pnl_bruto - fees
+            pnl_rem_net = pnl_bruto - fees
+            prior_part_pnl = float(t.get("partial_realized_pnl_usd") or 0.0)
+            total_pnl_net = round(prior_part_pnl + pnl_rem_net, 2)
 
             close_sniper_trade(
                 root,
                 t["id"],
                 exit_price=tp2,
-                pnl_neto_usd=pnl_net,
+                pnl_neto_usd=total_pnl_net,
                 note=f"🎯 TP2 (+3.0R) alcanzado en Sniper @ {tp2}",
                 tag="SNIPER_TP2_EXIT",
             )
             t["status"] = "closed"
             cerradas_ahora.append(t["id"])
-            record_postmortem(root, t, exit_price=tp2, pnl_neto_usd=pnl_net)
+            record_postmortem(root, t, exit_price=tp2, pnl_neto_usd=total_pnl_net)
             notify_event(
                 "TRADE_CLOSED",
                 {
                     "asset": sym,
                     "tag": "SNIPER_TP2_EXIT",
                     "exit_price": tp2,
-                    "pnl_neto_usd": pnl_net,
-                    "pnl_pct": (pnl_net / sz_curr) * 100.0 if sz_curr > 0 else 0.0,
-                    "note": f"🎯 SNIPER TP2 Alcanzado (+3.0R) en {sym}. PnL: +${pnl_net:.2f} USD",
+                    "pnl_neto_usd": total_pnl_net,
+                    "pnl_pct": (total_pnl_net / init_sz) * 100.0 if init_sz > 0 else 0.0,
+                    "note": (
+                        f"🎯 SNIPER TP2 Alcanzado (+3.0R) en {sym}. PnL: +${total_pnl_net:.2f} USD"
+                    ),
                 },
             )
             continue
@@ -641,32 +652,35 @@ def evaluar_y_gestionar_sniper(
         sl_reached = px <= sl if is_long else px >= sl
         if sl_reached:
             sz_curr = float(t.get("size_usd", 0.0))
+            init_sz = float(t.get("initial_size_usd") or sz_curr)
             ratio = (sl / entry) - 1.0 if is_long else 1.0 - (sl / entry)
             pnl_bruto = sz_curr * ratio
             fees = sz_curr * fee_roundtrip("future_long", costs)
-            pnl_net = pnl_bruto - fees
+            pnl_rem_net = pnl_bruto - fees
+            prior_part_pnl = float(t.get("partial_realized_pnl_usd") or 0.0)
+            total_pnl_net = round(prior_part_pnl + pnl_rem_net, 2)
 
             tag_exit = "SNIPER_BE_EXIT" if tp1_hit else "SNIPER_SL_EXIT"
             close_sniper_trade(
                 root,
                 t["id"],
                 exit_price=sl,
-                pnl_neto_usd=pnl_net,
+                pnl_neto_usd=total_pnl_net,
                 note=f"Salida de protección Sniper @ {sl} ({tag_exit})",
                 tag=tag_exit,
             )
             t["status"] = "closed"
             cerradas_ahora.append(t["id"])
-            record_postmortem(root, t, exit_price=sl, pnl_neto_usd=pnl_net)
+            record_postmortem(root, t, exit_price=sl, pnl_neto_usd=total_pnl_net)
             notify_event(
                 "TRADE_CLOSED",
                 {
                     "asset": sym,
                     "tag": tag_exit,
                     "exit_price": sl,
-                    "pnl_neto_usd": pnl_net,
-                    "pnl_pct": (pnl_net / sz_curr) * 100.0 if sz_curr > 0 else 0.0,
-                    "note": f"Salida Sniper en {sym} ({tag_exit}). PnL: ${pnl_net:+.2f} USD",
+                    "pnl_neto_usd": total_pnl_net,
+                    "pnl_pct": (total_pnl_net / init_sz) * 100.0 if init_sz > 0 else 0.0,
+                    "note": f"Salida Sniper en {sym} ({tag_exit}). PnL: ${total_pnl_net:+.2f} USD",
                 },
             )
             continue
@@ -703,6 +717,9 @@ def evaluar_y_gestionar_sniper(
                 "sl": new_sl,
                 "partial_realized_pnl_usd": round(
                     float(t.get("partial_realized_pnl_usd", 0.0)) + pnl_part_net, 2
+                ),
+                "partial_fees_usd": round(
+                    float(t.get("partial_fees_usd", 0.0)) + fees_part, 2
                 ),
                 "partial_closed_size_usd": round(
                     float(t.get("partial_closed_size_usd", 0.0)) + part_sz, 2
@@ -819,6 +836,7 @@ def evaluar_y_gestionar_sniper(
                 klines_4h=df_4h,
                 root=root,
                 kronos_forecast=kronos_1h,
+                timeframe="1h",
             )
 
             # Sinergia Activa Unificada Sniper (35% Kronos + 35% Técnica 1H + 30% Gemini)
@@ -914,6 +932,7 @@ def evaluar_y_gestionar_sniper(
                 ai_reasoning=str(ai_eval.get("razonamiento", "")),
             )
             nuevas_sniper.append(trade_rec)
+            open_trades.append(trade_rec)
             open_assets.add(sym)
             slots -= 1
 

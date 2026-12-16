@@ -89,7 +89,7 @@ def test_planted_signal_recovery() -> None:
 
     def _mdd(x: np.ndarray) -> float:
         ww = np.cumprod(1.0 + x)
-        return float((1.0 - ww / np.maximum.accumulate(ww)).max())
+        return float(np.max(1.0 - ww / np.maximum.accumulate(ww)))
 
     d_obs = _mdd(strat_net) - _mdd(bench)
     perms = circular_block_permutations(w, 20, 999, seed=SEED)

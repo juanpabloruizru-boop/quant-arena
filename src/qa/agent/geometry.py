@@ -314,7 +314,7 @@ def cap_margin_and_size(
     max_trade_margin = account_capital * max_trade_margin_pct
     capped_margin_usd = min(raw_margin_usd, max_trade_margin, available_margin)
 
-    if capped_margin_usd < min_available_margin and available_margin < min_available_margin:
+    if capped_margin_usd <= 0:
         return None
 
     final_size_usd = round(capped_margin_usd * leverage, 2)

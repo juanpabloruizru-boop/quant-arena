@@ -52,11 +52,16 @@ def fetch_live(watchlist: list[str]) -> dict[str, Any]:
                 if not df.empty and len(df) > limit:
                     df = df.tail(limit).reset_index(drop=True)
                 kl[sym][interval] = df
-        # funding reciente BTC/ETH (35 dias) + premiumIndex con failover geográfico para cloud
+        # funding reciente cesta Elite (35 días) + premiumIndex con failover geográfico para cloud
         fund: dict[str, pd.DataFrame] = {}
         prem: dict[str, dict[str, Any]] = {}
         now_dt = datetime.now(UTC)
-        for sym in ("BTCUSDT", "ETHUSDT"):
+        funding_syms = tuple(
+            dict.fromkeys(
+                ("BTCUSDT", "ETHUSDT", "SOLUSDT", "SUIUSDT", *(s.upper() for s in watchlist))
+            )
+        )
+        for sym in funding_syms:
             start = int(now_dt.timestamp() * 1000) - 35 * 86_400_000
             end = int(now_dt.timestamp() * 1000)
             frows: list[dict[str, Any]] | None = None

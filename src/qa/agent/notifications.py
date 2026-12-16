@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import html
 import json
+import logging
 import os
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,8 @@ from typing import Any
 import httpx
 
 from qa.data.paths import get_root
+
+logger = logging.getLogger(__name__)
 
 
 def load_env_file() -> None:
@@ -47,10 +50,12 @@ def _discord_webhook_url() -> str | None:
 
 def _telegram_config() -> tuple[str, str] | None:
     load_env_file()
-    token = os.environ.get("QA_TELEGRAM_BOT_TOKEN")
-    chat_id = os.environ.get("QA_TELEGRAM_CHAT_ID") or "8552827176"
+    token = (os.environ.get("QA_TELEGRAM_BOT_TOKEN") or "").strip()
+    chat_id = (os.environ.get("QA_TELEGRAM_CHAT_ID") or "").strip()
     if token and chat_id:
-        return token.strip(), chat_id.strip()
+        return token, chat_id
+    if token and not chat_id:
+        logger.info("QA_TELEGRAM_CHAT_ID no configurado; envío a Telegram omitido.")
     return None
 
 
@@ -90,11 +95,22 @@ def format_trade_signal(trade: dict[str, Any]) -> str:
     tf_raw = str(trade.get("timeframe", "")).lower()
     tag_raw = str(trade.get("tag", "")).lower()
     thesis_raw = str(trade.get("thesis", "")).lower()
+    kind_raw = str(trade.get("kind", "")).lower()
 
-    is_1h = tf_raw == "1h" or "sniper" in tag_raw or "sniper" in thesis_raw
-    timeframe = "1H" if is_1h else "4H"
-    motor = "1H Sniper Scalper" if is_1h else "4H Tendencia"
-    timeframe_lbl = "1H Sniper Scalper" if is_1h else "4H Tendencia"
+    is_spot = kind_raw == "spot" or "spot" in tag_raw or tf_raw == "1w"
+    is_1h = (not is_spot) and (tf_raw == "1h" or "sniper" in tag_raw or "sniper" in thesis_raw)
+    if is_spot:
+        timeframe = tf_raw.upper() or "1D"
+        motor = "Spot & Ciclos"
+        timeframe_lbl = f"{timeframe} · Spot"
+    elif is_1h:
+        timeframe = "1H"
+        motor = "1H Sniper Scalper"
+        timeframe_lbl = "1H Sniper Scalper"
+    else:
+        timeframe = "4H"
+        motor = "4H Tendencia"
+        timeframe_lbl = "4H Tendencia"
 
     symbol = str(trade.get("asset", "")).upper()
     kind = str(trade.get("kind", "")).lower()
@@ -163,6 +179,23 @@ def format_trade_signal(trade: dict[str, Any]) -> str:
     escaped_reasoning = html.escape(str(raw_reason).strip(), quote=False)
     nd = 4 if entry < 10 else 2
 
+    if is_spot:
+        tp_block = (
+            f"🎯 <b>TP1 (Parcial 30%):</b> ${tp1:,.{nd}f}\n"
+            f"🎯 <b>TP2 (Objetivo 40%):</b> ${tp2:,.{nd}f}\n"
+            f"🎯 <b>TP3 (Runner 30%):</b> ${tp3:,.{nd}f}\n\n"
+        )
+    elif is_1h:
+        tp_block = (
+            f"🎯 <b>TP1 (Parcial 50%):</b> ${tp1:,.{nd}f} (+1.8R)\n"
+            f"🎯 <b>TP2 (Objetivo 50% remanente):</b> ${tp2:,.{nd}f} (+3.0R)\n\n"
+        )
+    else:
+        tp_block = (
+            f"🎯 <b>TP1 (Parcial 25%):</b> ${tp1:,.{nd}f} (+1.8R)\n"
+            f"🎯 <b>TP2 (Objetivo 75% remanente):</b> ${tp2:,.{nd}f} (+3.0R)\n\n"
+        )
+
     return (
         f"🚨 <b>SEÑAL ACTIVA: {motor} ({timeframe})</b>\n"
         f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -171,9 +204,7 @@ def format_trade_signal(trade: dict[str, Any]) -> str:
         f"⏱️ <b>Temporalidad:</b> {timeframe_lbl}\n\n"
         f"📍 <b>Precio de Entrada:</b> ${entry:,.{nd}f}\n"
         f"🛡️ <b>Stop Loss (Freno):</b> ${sl:,.{nd}f} ({sl_pct:.2f}%)\n\n"
-        f"🎯 <b>TP1 (Parcial 30%):</b> ${tp1:,.{nd}f} (+1.8R)\n"
-        f"🎯 <b>TP2 (Objetivo 40%):</b> ${tp2:,.{nd}f} (+3.0R)\n"
-        f"🎯 <b>TP3 (Runner 30%):</b> ${tp3:,.{nd}f} (+4.5R)\n\n"
+        f"{tp_block}"
         f"⚖️ <b>Riesgo / Beneficio:</b> 1 : {rr_str} ({rr_str}R)\n"
         f"💵 <b>Riesgo Asignado:</b> ${risk_usd:.2f} USD\n"
         f"💼 <b>Capital en Operación (Margen):</b> ${margin_usd:,.2f} USD "
@@ -279,12 +310,13 @@ def notify_event(event_type: str, data: dict[str, Any]) -> None:
             title = "🎯 Nueva Orden Programada"
             header = f"<b>🎯 ORDEN PROGRAMADA (MAKER): {asset} ({tf})</b>\n\n"
 
+        tp1_lbl = "50% Parcial" if tf == "1H" else "25% Parcial"
         msg = (
             f"{header}"
             f"• <b>Dirección / Apalancamiento:</b> {kind} ({lev})\n"
             f"• <b>Entrada:</b> ${entry:,.4f}\n"
             f"• <b>Stop Loss:</b> ${sl:,.4f}\n"
-            f"• <b>TP1 (30%/50% Parcial):</b> ${tp1:,.4f}\n"
+            f"• <b>TP1 ({tp1_lbl}):</b> ${tp1:,.4f}\n"
             f"• <b>TP2 (Final de Ciclo):</b> ${tp2:,.4f}\n"
             f"• <b>Score Conquistador:</b> {score}/100\n"
             f"• <b>Riesgo Asignado:</b> ${risk_usd:.2f} USD ({risk_pct:.2f}%)\n"
@@ -318,13 +350,18 @@ def notify_event(event_type: str, data: dict[str, Any]) -> None:
     elif event_type == "PYRAMID_EXECUTED":
         title = "🚀 Piramidación Protectora Ejecutada (+25%)"
         asset = data.get("asset", "")
-        add_px = float(data.get("price_now", 0.0))
-        new_sl = float(data.get("new_sl", 0.0))
+        add_px = float(data.get("price_now") or data.get("add_entry_price") or 0.0)
+        new_sl = float(data.get("new_sl") or data.get("sl_blindado") or 0.0)
+        add_size = float(data.get("add_size_usd") or 0.0)
+        ref_px = add_px if add_px > 0 else new_sl
+        nd = 4 if (0 < ref_px < 10) else 2
+        add_info = f"+25% (${add_size:,.2f} USD)" if add_size > 0 else "+25% de posición"
         msg = (
             f"<b>🚀 PIRAMIDACIÓN A RIESGO CERO: {asset}</b>\n\n"
-            f"• <b>Adición:</b> +25% de posición ejecutada @ ${add_px:,.4f}\n"
+            f"• <b>Adición:</b> {add_info} ejecutada @ ${add_px:,.{nd}f}\n"
             f"• <b>Condición de Activación:</b> Ganancia no realizada ≥ +4.0R\n"
-            f"• <b>Stop Loss Combinado Blindado:</b> ${new_sl:,.4f} (Garantiza beneficio ≥ +0.5R)\n"
+            f"• <b>Stop Loss Combinado Blindado:</b> ${new_sl:,.{nd}f} "
+            f"(Garantiza beneficio ≥ +0.5R)\n"
             f"<i>Margen expandido con riesgo matemático cero garantizado.</i>"
         )
 

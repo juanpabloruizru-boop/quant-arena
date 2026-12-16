@@ -223,7 +223,7 @@ def test_detect_undercut_and_reclaim() -> None:
     lows = closes - 0.5
 
     # Configure candle 14 to undercut low of candles 9..13
-    min_prev_5 = float(lows[9:14].min())
+    min_prev_5 = float(np.min(lows[9:14]))
     lows[14] = min_prev_5 - 0.8  # sweeps below minimum
     opens[14] = min_prev_5 + 0.2
     closes[14] = min_prev_5 + 0.5  # reclaims

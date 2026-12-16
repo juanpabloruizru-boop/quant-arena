@@ -252,7 +252,8 @@ def _softmax_with_temp(logits: np.ndarray, temperature: float = 1.0) -> np.ndarr
     scaled = logits / t
     scaled = scaled - np.max(scaled)
     exp_x = np.exp(scaled)
-    return exp_x / (np.sum(exp_x) + 1e-12)
+    res: np.ndarray = exp_x / (np.sum(exp_x) + 1e-12)
+    return res
 
 
 def _nucleus_sample(probs: np.ndarray, top_p: float, rng: np.random.Generator) -> int:

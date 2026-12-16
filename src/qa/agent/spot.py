@@ -46,7 +46,9 @@ def load_spot_plans(root: Path) -> list[dict[str, Any]]:
         return []
     for rec in read_records(path):
         action = rec.get("action")
-        pid = rec.get("id")
+        pid = str(rec.get("id") or "")
+        if not pid:
+            continue
         if action == "create":
             plans[pid] = dict(rec)
         elif action == "update" and pid in plans:
@@ -215,6 +217,10 @@ def create_spot_plan(
         "tp1_hit": False,
         "tp2_hit": False,
         "tp3_hit": False,
+        "sl_hit": False,
+        "remaining_frac": 1.0,
+        "remaining_usd": float(allocated_usd),
+        "realized_pnl_usd": 0.0,
         "tp_updated": False,
         "tp_update_label": "",
         "thesis": thesis,
@@ -387,36 +393,100 @@ def evaluar_y_gestionar_spot(
 
         updates: dict[str, Any] = {}
         note = ""
+        rem_frac = (
+            float(p["remaining_frac"])
+            if p.get("remaining_frac") is not None
+            else max(
+                0.0,
+                1.0
+                - (0.30 if p.get("tp1_hit") else 0.0)
+                - (0.40 if p.get("tp2_hit") else 0.0)
+                - (0.30 if p.get("tp3_hit") else 0.0),
+            )
+        )
+        realized_acc = float(p.get("realized_pnl_usd") or 0.0)
+        sl_spot = float(p.get("sl_spot") or z_metrics["sl_ciclo"])
+        is_pending = status in ("PENDING_BUY", "🎯 ESPERANDO EN ZONA DE COMPRA FIJA")
+        is_closed = (
+            ("CERRADA" in status)
+            or (status == "closed")
+            or bool(p.get("tp3_hit"))
+            or bool(p.get("sl_hit"))
+        )
 
-        # Comprobar entrada en zona de compra razonable
-        if status in ("PENDING_BUY", "🎯 ESPERANDO EN ZONA DE COMPRA FIJA"):
+        # Comprobar entrada en zona de compra razonable o gestión de posición activa
+        if is_pending:
             if px <= b_high:
                 entry_exec = px
                 updates["status"] = "🟢 COMPRADA EN CARTERA SPOT"
                 updates["entry_executed_price"] = px
                 updates["bought_at"] = now_utc_str
+                updates["remaining_frac"] = 1.0
+                updates["remaining_usd"] = round(alloc, 2)
+                updates["realized_pnl_usd"] = 0.0
+                updates["sl_hit"] = False
+                rem_frac = 1.0
                 note = f"Entrada ejecutada dentro de zona fija @ {px:.4f}"
                 status = "🟢 COMPRADA EN CARTERA SPOT"
             else:
                 updates["status"] = "🎯 ESPERANDO EN ZONA DE COMPRA FIJA"
                 status = "🎯 ESPERANDO EN ZONA DE COMPRA FIJA"
-        elif status == "🟢 COMPRADA EN CARTERA SPOT":
-            # Verificar escalamiento de los 3 TPs
-            if px >= tp3:
-                updates["status"] = "🏆 CERRADA EN TP3 (Ciclo 100% Completado)"
-                updates["tp3_hit"] = True
+        elif not is_closed:
+            exec_ref = float(entry_exec) if (entry_exec and float(entry_exec) > 0) else b_ref
+
+            # 1. Evaluar Stop Loss Spot en cualquier estado activo (inicial, tras TP1 o tras TP2)
+            if sl_spot > 0 and px <= sl_spot:
+                pnl_sl = alloc * rem_frac * (px / exec_ref - 1.0) if exec_ref > 0 else 0.0
+                updates["status"] = "🛡️ CERRADA POR STOP LOSS"
+                updates["sl_hit"] = True
+                updates["exit_price"] = px
                 updates["closed_at"] = now_utc_str
+                updates["remaining_frac"] = 0.0
+                updates["remaining_usd"] = 0.0
+                updates["realized_pnl_usd"] = round(realized_acc + pnl_sl, 2)
+                note = (
+                    f"Stop Loss Spot alcanzado @ {px:.4f} (SL {sl_spot:.4f}). "
+                    f"Remanente ({int(round(rem_frac * 100))}%) cerrado."
+                )
+                status = "🛡️ CERRADA POR STOP LOSS"
+                is_closed = True
+            # 2. Verificar progresión de TPs sin repetir TPs ya alcanzados
+            elif px >= tp3 and not p.get("tp3_hit"):
+                pnl_tp3 = alloc * rem_frac * (px / exec_ref - 1.0) if exec_ref > 0 else 0.0
+                updates["status"] = "🏆 CERRADA EN TP3 (Ciclo 100% Completado)"
+                updates["tp1_hit"] = True
+                updates["tp2_hit"] = True
+                updates["tp3_hit"] = True
+                updates["exit_price"] = px
+                updates["closed_at"] = now_utc_str
+                updates["remaining_frac"] = 0.0
+                updates["remaining_usd"] = 0.0
+                updates["realized_pnl_usd"] = round(realized_acc + pnl_tp3, 2)
                 note = f"TP3 de clímax alcanzado con éxito @ {px:.4f}"
                 status = "🏆 CERRADA EN TP3 (Ciclo 100% Completado)"
+                is_closed = True
             elif px >= tp2 and not p.get("tp2_hit"):
+                sold_frac = min(rem_frac, 0.40 if p.get("tp1_hit") else 0.70)
+                new_rem_frac = round(max(0.0, rem_frac - sold_frac), 4)
+                pnl_tp2 = alloc * sold_frac * (px / exec_ref - 1.0) if exec_ref > 0 else 0.0
                 updates["status"] = "🚀 TP2 ALCANZADO (40% vendido - 70% total)"
+                updates["tp1_hit"] = True
                 updates["tp2_hit"] = True
+                updates["remaining_frac"] = new_rem_frac
+                updates["remaining_usd"] = round(alloc * new_rem_frac, 2)
+                updates["realized_pnl_usd"] = round(realized_acc + pnl_tp2, 2)
                 note = f"TP2 de ciclo alcanzado @ {px:.4f}. 40% adicional asegurado."
                 status = "🚀 TP2 ALCANZADO (40% vendido - 70% total)"
             elif px >= tp1 and not p.get("tp1_hit"):
+                sold_frac = min(rem_frac, 0.30)
+                new_rem_frac = round(max(0.0, rem_frac - sold_frac), 4)
+                pnl_tp1 = alloc * sold_frac * (px / exec_ref - 1.0) if exec_ref > 0 else 0.0
                 updates["status"] = "💰 TP1 ALCANZADO (30% vendido - Base recuperada)"
                 updates["tp1_hit"] = True
-                updates["sl_spot"] = b_ref
+                updates["sl_spot"] = max(sl_spot, exec_ref)
+                updates["remaining_frac"] = new_rem_frac
+                updates["remaining_usd"] = round(alloc * new_rem_frac, 2)
+                updates["realized_pnl_usd"] = round(realized_acc + pnl_tp1, 2)
                 note = f"TP1 alcanzado @ {px:.4f}. 30% asegurado y SL subido a Break-Even."
                 status = "💰 TP1 ALCANZADO (30% vendido - Base recuperada)"
 
@@ -424,12 +494,20 @@ def evaluar_y_gestionar_spot(
             update_spot_plan(root, p["id"], updates, note=note)
             p.update(updates)
 
-        # Cálculo de PnL en vivo
-        if entry_exec and entry_exec > 0 and (
+        # Cálculo de PnL en vivo (realizado parcial + flotante sobre remanente)
+        if is_closed:
+            pnl_usd = round(float(p.get("realized_pnl_usd") or 0.0), 2)
+            pnl_pct = round((pnl_usd / alloc) * 100.0, 2) if alloc > 0 else 0.0
+        elif entry_exec and float(entry_exec) > 0 and (
             "COMPRADA" in status or "TP1" in status or "TP2" in status
         ):
-            pnl_pct = round((px / entry_exec - 1.0) * 100.0, 2)
-            pnl_usd = round(alloc * (pnl_pct / 100.0), 2)
+            rem_now = (
+                float(p["remaining_frac"]) if p.get("remaining_frac") is not None else rem_frac
+            )
+            realized_now = float(p.get("realized_pnl_usd") or 0.0)
+            floating_usd = alloc * rem_now * (px / float(entry_exec) - 1.0)
+            pnl_usd = round(realized_now + floating_usd, 2)
+            pnl_pct = round((pnl_usd / alloc) * 100.0, 2) if alloc > 0 else 0.0
         else:
             pnl_pct = 0.0
             pnl_usd = 0.0

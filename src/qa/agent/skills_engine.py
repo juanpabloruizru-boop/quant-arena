@@ -162,20 +162,23 @@ def check_circuit_breaker(
     twelve_hours_ago = now_utc - timedelta(hours=12)
 
     # 1. Revisar pérdidas consecutivas recientes en las últimas 12 horas
+    def _exit_ts(tr: dict[str, Any]) -> Any:
+        return tr.get("exit_ts_utc") or tr.get("closed_at") or tr.get("ts_utc")
+
     closed_recent: list[dict[str, Any]] = []
     for t in trades:
         if t.get("status") == "closed":
-            exit_ts = t.get("exit_ts_utc") or t.get("ts_utc")
+            exit_ts = _exit_ts(t)
             if exit_ts:
                 with contextlib.suppress(Exception):
-                    dt = datetime.fromisoformat(exit_ts)
+                    dt = datetime.fromisoformat(str(exit_ts).replace("Z", "+00:00"))
                     if dt.tzinfo is None:
                         dt = dt.replace(tzinfo=UTC)
                     if dt >= twelve_hours_ago:
                         closed_recent.append(t)
 
     # Ordenar por fecha de salida descendente
-    closed_recent.sort(key=lambda x: str(x.get("exit_ts_utc") or x.get("ts_utc")), reverse=True)
+    closed_recent.sort(key=lambda x: str(_exit_ts(x) or ""), reverse=True)
 
     consecutive_losses = 0
     for ct in closed_recent:
@@ -279,11 +282,21 @@ def evaluate_discipline_gate(
     if news_items and funding_rate is not None and funding_rate > 0.00035:
         base = symbol.replace("USDT", "").lower()
         bull_words = ["hack", "insolvent", "lawsuit", "exploit"]
-        has_negative_news = any(
-            base in str(getattr(n, "assets", "")).lower()
-            and any(w in str(getattr(n, "title", "")).lower() for w in bull_words)
-            for n in news_items
-        )
+
+        def _matches_negative_news(item: Any) -> bool:
+            if isinstance(item, str):
+                txt = item.lower()
+                return base in txt and any(w in txt for w in bull_words)
+            if isinstance(item, dict):
+                assets_txt = str(item.get("assets", "")).lower()
+                title_txt = str(item.get("title", "")).lower()
+            else:
+                assets_txt = str(getattr(item, "assets", "")).lower()
+                title_txt = str(getattr(item, "title", "")).lower()
+            asset_hit = base in assets_txt or (not assets_txt and base in title_txt)
+            return asset_hit and any(w in title_txt for w in bull_words)
+
+        has_negative_news = any(_matches_negative_news(n) for n in news_items)
         if has_negative_news and direction == "LONG":
             news_reaction_ok = False
             reasons.append(

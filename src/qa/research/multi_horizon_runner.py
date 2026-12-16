@@ -31,6 +31,15 @@ from qa.stats.metrics import max_drawdown, sharpe_ann, sortino_ann
 ELITE_BASKET = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "SUIUSDT"]
 
 
+def filter_closed_daily_bars(df_1d: pd.DataFrame, cur_time: Any) -> pd.DataFrame:
+    """Devuelve únicamente velas diarias cuyo cierre ya ocurrió en o antes de cur_time."""
+    if df_1d.empty:
+        return df_1d
+    if "close_time" in df_1d.columns:
+        return df_1d[df_1d["close_time"] <= cur_time]
+    return df_1d[(df_1d["open_time"] + pd.Timedelta(days=1)) <= cur_time]
+
+
 def get_cache_dir() -> Path:
     d = get_root() / "data" / "cache"
     d.mkdir(parents=True, exist_ok=True)
@@ -361,10 +370,10 @@ def simulate_cruise(
 
         # 2. Evaluar apertura si no hay posición
         if active_trade is None and t >= 10:
-            # Buscar contexto diario a la fecha
+            # Buscar contexto diario estrictamente cerrado en o antes de cur_time
             cur_time = row["open_time"]
-            d1_sub = df_1d[df_1d["open_time"] <= cur_time]
-            btc_sub = btc_1d[btc_1d["open_time"] <= cur_time]
+            d1_sub = filter_closed_daily_bars(df_1d, cur_time)
+            btc_sub = filter_closed_daily_bars(btc_1d, cur_time)
 
             macro_bull = True
             if len(btc_sub) >= 50:
@@ -507,9 +516,9 @@ def simulate_marathon(
             sma50_val = float(sma50.iloc[t]) if not math.isnan(sma50.iloc[t]) else entry_px * 0.90
             broke_sma50 = close_val < (sma50_val * 0.97)
 
-            # 2. Ruptura de régimen macro Bitcoin (BTC < SMA200)
+            # 2. Ruptura de régimen macro Bitcoin (BTC < SMA200, solo velas diarias cerradas)
             btc_cur_time = row["open_time"]
-            btc_sub = btc_1d[btc_1d["open_time"] <= btc_cur_time]
+            btc_sub = filter_closed_daily_bars(btc_1d, btc_cur_time)
             btc_macro_bear = False
             if len(btc_sub) >= 50:
                 btc_c_last = float(btc_sub["close"].iloc[-1])
@@ -545,7 +554,7 @@ def simulate_marathon(
         # 2. Evaluar apertura posicional de ciclo si no hay posición
         if active_trade is None and t >= 30:
             btc_cur_time = row["open_time"]
-            btc_sub = btc_1d[btc_1d["open_time"] <= btc_cur_time]
+            btc_sub = filter_closed_daily_bars(btc_1d, btc_cur_time)
             btc_macro_bull = True
             if len(btc_sub) >= 50:
                 btc_c_last = float(btc_sub["close"].iloc[-1])

@@ -15,6 +15,25 @@ except (ImportError, OSError):
     _orig_yaml = None
     _HAS_PYYAML = False
 
+
+class _CompatYAMLError(Exception):
+    pass
+
+
+class _CompatMarkedYAMLError(_CompatYAMLError):
+    pass
+
+
+safe_load: Any
+safe_load_all: Any
+safe_dump: Any
+dump: Any
+load: Any
+YAMLError: type[Exception]
+MarkedYAMLError: type[Exception]
+__version__: str
+__with_libyaml__: bool
+
 if _HAS_PYYAML and _orig_yaml is not None:
     safe_load = _orig_yaml.safe_load
     safe_load_all = getattr(_orig_yaml, "safe_load_all", None)
@@ -33,15 +52,15 @@ else:
         _ruamel.default_flow_style = False
         _ruamel.allow_unicode = True
 
-        def safe_load(stream: str | TextIO) -> Any:
+        def _compat_safe_load(stream: str | TextIO) -> Any:
             """Carga YAML de forma segura (equivale a yaml.safe_load)."""
             return _ruamel.load(stream)
 
-        def safe_load_all(stream: str | TextIO) -> Any:
+        def _compat_safe_load_all(stream: str | TextIO) -> Any:
             """Carga múltiples documentos YAML (equivale a yaml.safe_load_all)."""
             return _ruamel.load_all(stream)
 
-        def safe_dump(data: Any, stream: TextIO | None = None, **kw: Any) -> str | None:
+        def _compat_safe_dump(data: Any, stream: TextIO | None = None, **kw: Any) -> str | None:
             """Vuelca a YAML de forma segura (equivale a yaml.safe_dump)."""
             allowed = {"default_flow_style", "allow_unicode", "indent", "width"}
             filtered = {k: v for k, v in kw.items() if k in allowed}
@@ -50,17 +69,19 @@ else:
             _ruamel.dump(data, stream, **filtered)
             return None
 
-        def dump(data: Any, stream: TextIO | None = None, **kw: Any) -> str | None:
-            return safe_dump(data, stream, **kw)
+        def _compat_dump(data: Any, stream: TextIO | None = None, **kw: Any) -> str | None:
+            return _compat_safe_dump(data, stream, **kw)
 
-        def load(stream: str | TextIO, Loader: Any = None) -> Any:
-            return safe_load(stream)
+        def _compat_load(stream: str | TextIO, Loader: Any = None) -> Any:
+            return _compat_safe_load(stream)
 
-        class YAMLError(Exception):
-            pass
-
-        class MarkedYAMLError(YAMLError):
-            pass
+        safe_load = _compat_safe_load
+        safe_load_all = _compat_safe_load_all
+        safe_dump = _compat_safe_dump
+        dump = _compat_dump
+        load = _compat_load
+        YAMLError = _CompatYAMLError
+        MarkedYAMLError = _CompatMarkedYAMLError
 
         __version__ = "6.0.3-compat"
         __with_libyaml__ = False

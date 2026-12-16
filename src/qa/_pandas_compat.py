@@ -500,6 +500,8 @@ class Series:
 
     def __init__(self, data: Any = None, index: Any = None, name: Any = None, dtype: Any = None) -> None:
         self.name = name
+        self._arr: np.ndarray
+        self._index: Any
         if isinstance(data, Series):
             self._arr = data._arr.copy()
             self._index = data._index if index is None else index
@@ -544,7 +546,7 @@ class Series:
 
     @property
     def values(self) -> np.ndarray:
-        return self._arr
+        return np.asarray(self._arr)
 
     @property
     def dt(self) -> _DtAccessor:
@@ -552,14 +554,14 @@ class Series:
 
     def to_numpy(self, dtype: Any = None) -> np.ndarray:
         if dtype is not None:
-            return self._arr.astype(dtype)
-        return self._arr
+            return np.asarray(self._arr.astype(dtype))
+        return np.asarray(self._arr)
 
     def astype(self, dtype: Any) -> Series:
         return Series(self._arr.astype(dtype), index=self._index, name=self.name)
 
     def to_list(self) -> list[Any]:
-        return self._arr.tolist()
+        return list(self._arr.tolist())
 
     tolist = to_list
 
@@ -567,7 +569,7 @@ class Series:
         return len(self._arr)
 
     def __iter__(self) -> Iterable[Any]:
-        return iter(self._arr)
+        return iter(list(self._arr))
 
     def __getitem__(self, item: Any) -> Any:
         if isinstance(item, (int, np.integer)):
@@ -832,12 +834,6 @@ class Series:
             pct = (arr - shifted) / shifted
         return Series(pct, index=self._index, name=self.name)
 
-    def min(self) -> Any:
-        return np.min(self._arr) if len(self._arr) else np.nan
-
-    def max(self) -> Any:
-        return np.max(self._arr) if len(self._arr) else np.nan
-
     def isin(self, values: Any) -> Series:
         val_set = set(values)
         res = [x in val_set for x in self._arr]
@@ -1034,7 +1030,9 @@ class DataFrame:
                     self._index = list(index)
             else:
                 arr = np.asarray(data)
-                cols = list(columns) if columns is not None else [f"col_{i}" for i in range(arr.shape[1] if arr.ndim > 1 else 1)]
+                shape = arr.shape
+                ncols = shape[1] if len(shape) > 1 else 1
+                cols = list(columns) if columns is not None else [f"col_{i}" for i in range(ncols)]
                 self._columns = cols
                 if arr.ndim > 1:
                     for i, col in enumerate(cols):
@@ -1132,10 +1130,12 @@ class DataFrame:
             self._data[key] = np.full(n, value) if n > 0 else np.array([value])
 
     def tail(self, n: int = 5) -> DataFrame:
-        return self.iloc[-n:]
+        out: DataFrame = self.iloc[-n:]
+        return out
 
     def head(self, n: int = 5) -> DataFrame:
-        return self.iloc[:n]
+        out: DataFrame = self.iloc[:n]
+        return out
 
     def reset_index(self, drop: bool = False) -> DataFrame:
         if drop or self._index is None:
@@ -1280,10 +1280,10 @@ class DataFrame:
                 return DataFrame(new_data, columns=cols, index=self._index)
             return Series(rows, index=self._index)
         else:
-            cols = {}
+            col_map: dict[str, Any] = {}
             for col in self._columns:
-                cols[col] = func(Series(self._data[col], name=col))
-            return Series(cols)
+                col_map[col] = func(Series(self._data[col], name=col))
+            return Series(col_map)
 
     def __truediv__(self, other: Any) -> DataFrame:
         if isinstance(other, DataFrame):
@@ -1436,7 +1436,7 @@ def read_parquet(path: Any) -> DataFrame:
     try:
         import duckdb
 
-        df_arrow = duckdb.execute(f"SELECT * FROM '{path}'").arrow()
+        df_arrow = getattr(duckdb.execute(f"SELECT * FROM '{path}'"), "arrow")()
         return DataFrame(df_arrow.to_pydict())
     except Exception:
         return DataFrame()

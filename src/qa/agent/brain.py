@@ -211,6 +211,14 @@ def _local_heuristics_verdict(
             }
 
 
+def _brain_cache_key(symbol: str, direction: str, timeframe: str = "4h") -> str:
+    """Construye la clave compuesta normalizada SYMBOL|DIRECTION|TIMEFRAME."""
+    sym = symbol.strip().upper()
+    dir_u = direction.strip().upper()
+    tf_u = (timeframe or "4h").strip().upper()
+    return f"{sym}|{dir_u}|{tf_u}"
+
+
 def evaluar_setup_con_ia(
     symbol: str,
     direction: str,
@@ -224,10 +232,12 @@ def evaluar_setup_con_ia(
     root: Path | None = None,
     force_refresh: bool = False,
     kronos_forecast: dict[str, Any] | None = None,
+    timeframe: str = "4h",
 ) -> dict[str, Any]:
     """Evalúa un setup cuantitativo con el Jefe de Mesa IA (Google Gemini REST nativo).
 
-    Utiliza caché inteligente de 15 minutos en ledger/ai_brain_state.json.
+    Utiliza caché inteligente de 15 minutos en ledger/ai_brain_state.json indexado
+    por clave compuesta (symbol, direction, timeframe).
     Retorna un diccionario estructurado con:
     - veredicto: 'EJECUTAR_AHORA' | 'ORDEN_LIMITE_PULLBACK' | 'VETAR_TRAMPA'
     - confianza: int (0-100)
@@ -236,13 +246,27 @@ def evaluar_setup_con_ia(
     - timestamp_utc: str
     - symbol: str
     - direction: str
+    - timeframe: str
     - model_used: str
     """
     root_path = root or get_root()
     cache = load_brain_state(root_path)
+    sym_u = symbol.strip().upper()
+    dir_u = direction.strip().upper()
+    tf_u = (timeframe or "4h").strip().upper()
+    cache_key = _brain_cache_key(sym_u, dir_u, tf_u)
 
-    # 1. Verificar si hay un veredicto fresco en caché
-    cached = cache.get(symbol)
+    # 1. Verificar si hay un veredicto fresco en caché (clave compuesta; fallback seguro a legacy
+    #    solo si posee direction coincidente y mismo timeframe).
+    cached_raw = cache.get(cache_key)
+    cached: dict[str, Any] | None = cached_raw if isinstance(cached_raw, dict) else None
+    if cached is None:
+        legacy_raw = cache.get(sym_u)
+        if isinstance(legacy_raw, dict):
+            leg_dir = str(legacy_raw.get("direction") or "").strip().upper()
+            leg_tf = str(legacy_raw.get("timeframe") or "4H").strip().upper()
+            if leg_dir == dir_u and leg_tf == tf_u:
+                cached = legacy_raw
     if not force_refresh and cached and _is_cache_fresh(cached):
         return cached
 
@@ -251,7 +275,8 @@ def evaluar_setup_con_ia(
         verdict = _local_heuristics_verdict(
             symbol, direction, current_price, indicators, swing_high, swing_low, btc_macro_bullish
         )
-        cache[symbol] = verdict
+        verdict["timeframe"] = tf_u
+        cache[cache_key] = verdict
         save_brain_state(cache, root_path)
         return verdict
 
@@ -274,7 +299,9 @@ def evaluar_setup_con_ia(
     if kronos_forecast is None and klines_4h is not None and not klines_4h.empty:
         from qa.agent.kronos_oracle import predict_kline_horizon
 
-        kronos_forecast = predict_kline_horizon(klines_4h, symbol=symbol, timeframe="4h", horizon=6)
+        kronos_forecast = predict_kline_horizon(
+            klines_4h, symbol=symbol, timeframe=tf_u.lower(), horizon=6
+        )
 
     if kronos_forecast:
         k_verd = kronos_forecast.get("kronos_verdict", "KRONOS_NEUTRAL")
@@ -434,6 +461,7 @@ def evaluar_setup_con_ia(
                                 "timestamp_utc": datetime.now(UTC).isoformat(timespec="seconds"),
                                 "symbol": symbol,
                                 "direction": direction,
+                                "timeframe": tf_u,
                                 "model_used": model,
                             }
                             break
@@ -454,9 +482,10 @@ def evaluar_setup_con_ia(
         chosen_result = _local_heuristics_verdict(
             symbol, direction, current_price, indicators, swing_high, swing_low, btc_macro_bullish
         )
+        chosen_result["timeframe"] = tf_u
         chosen_result["fallback_note"] = f"Fallback activo tras: {last_error}"
 
-    # 4. Guardar en caché y retornar
-    cache[symbol] = chosen_result
+    # 4. Guardar en caché con clave compuesta y retornar
+    cache[cache_key] = chosen_result
     save_brain_state(cache, root_path)
     return chosen_result

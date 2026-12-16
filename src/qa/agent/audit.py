@@ -72,6 +72,7 @@ def closed_rows(trades: list[dict[str, Any]], costs: dict[str, Any]) -> list[dic
                 "asset": t.get("asset"),
                 "kind": t.get("kind"),
                 "timeframe": t.get("timeframe"),
+                "entry_mode": t.get("entry_mode") or "INSTANTE",
                 "opened_at": t.get("ts_utc"),
                 "closed_at": t.get("closed_at"),
                 "duracion": _duration_txt(t.get("ts_utc"), t.get("closed_at")),
@@ -275,7 +276,7 @@ def audit_futures(
             "kind": r.get("kind"),
             "leverage": lev_r,
             "timeframe": r.get("timeframe", "4h"),
-            "entry_mode": "INSTANTE",
+            "entry_mode": r.get("entry_mode") or "INSTANTE",
             "order_state": "CLOSED",
             "status": "✅ CERRADA TP" if float(r.get("pnl_neto_usd", 0.0)) > 0 else "❌ CERRADA SL",
             "opened_at": r.get("opened_at"),
@@ -293,6 +294,7 @@ def audit_futures(
             "rr_neto": r.get("rr_inicial_bruto") or 2.80,
             "pnl_vivo_usd": 0.0,
             "pnl_vivo_pct": 0.0,
+            "pnl_pct": float(r.get("pnl_pct") or 0.0),
             "pnl_neto_usd": r.get("pnl_neto_usd"),
             "r_multiplo": r.get("r_multiplo", "—"),
             "thesis": r.get("close_note") or r.get("note", ""),
@@ -304,22 +306,22 @@ def audit_futures(
     inst_open = [m for m in master_rows if m["entry_mode"] == "INSTANTE" and m["order_state"] != "CLOSED"]
     inst_closed = [m for m in master_rows if m["entry_mode"] == "INSTANTE" and m["order_state"] == "CLOSED"]
     inst_wins = [m for m in inst_closed if float(m["pnl_neto_usd"]) > 0]
-    inst_wr = round(len(inst_wins) / len(inst_closed) * 100.0, 1) if inst_closed else 100.0
+    inst_wr = round(len(inst_wins) / len(inst_closed) * 100.0, 1) if inst_closed else 0.0
     inst_pnl_vivo = round(sum(float(m["pnl_vivo_usd"]) for m in inst_open), 2)
     inst_pnl_cerrado = round(sum(float(m["pnl_neto_usd"]) for m in inst_closed), 2)
     inst_rs = [float(m["r_multiplo"]) for m in inst_closed if m.get("r_multiplo") not in ("—", None)]
-    inst_r_medio = round(sum(inst_rs) / len(inst_rs), 2) if inst_rs else 2.80
+    inst_r_medio = round(sum(inst_rs) / len(inst_rs), 2) if inst_rs else 0.0
 
     # 2. Modo: 🎯 PROGRAMADA A FUTURO
     fut_pend = [m for m in master_rows if m["entry_mode"] == "FUTURO" and m["order_state"] == "PENDING_FUTURE"]
     fut_act = [m for m in master_rows if m["entry_mode"] == "FUTURO" and m["order_state"] == "ACTIVE"]
     fut_closed = [m for m in master_rows if m["entry_mode"] == "FUTURO" and m["order_state"] == "CLOSED"]
     fut_wins = [m for m in fut_closed if float(m["pnl_neto_usd"]) > 0]
-    fut_wr = round(len(fut_wins) / len(fut_closed) * 100.0, 1) if fut_closed else 100.0
+    fut_wr = round(len(fut_wins) / len(fut_closed) * 100.0, 1) if fut_closed else 0.0
     fut_pnl_vivo = round(sum(float(m["pnl_vivo_usd"]) for m in fut_act), 2)
     fut_pnl_cerrado = round(sum(float(m["pnl_neto_usd"]) for m in fut_closed), 2)
     fut_rs = [float(m["r_multiplo"]) for m in fut_closed if m.get("r_multiplo") not in ("—", None)]
-    fut_r_medio = round(sum(fut_rs) / len(fut_rs), 2) if fut_rs else 2.80
+    fut_r_medio = round(sum(fut_rs) / len(fut_rs), 2) if fut_rs else 0.0
 
     # Filas por marco
     def _tf_stats(tf_name: str) -> dict[str, Any]:
@@ -327,16 +329,22 @@ def audit_futures(
         act = len([m for m in tf_ops if m["order_state"] != "CLOSED"])
         clo = len([m for m in tf_ops if m["order_state"] == "CLOSED"])
         wins = len([m for m in tf_ops if m["order_state"] == "CLOSED" and float(m["pnl_neto_usd"]) > 0])
-        wr = round(wins / clo * 100.0, 1) if clo > 0 else 100.0
+        wr = round(wins / clo * 100.0, 1) if clo > 0 else 0.0
         pnl_v = round(sum(float(m["pnl_vivo_usd"]) for m in tf_ops if m["order_state"] != "CLOSED"), 2)
         pnl_c = round(sum(float(m["pnl_neto_usd"]) for m in tf_ops if m["order_state"] == "CLOSED"), 2)
+        tf_rs = [
+            float(m["r_multiplo"])
+            for m in tf_ops
+            if m["order_state"] == "CLOSED" and m.get("r_multiplo") not in ("—", None)
+        ]
+        tf_r_medio = round(sum(tf_rs) / len(tf_rs), 2) if tf_rs else 0.0
         return {
             "activas": act,
             "cerradas": clo,
             "win_rate": wr,
             "pnl_vivo": pnl_v,
             "pnl_cerrado": pnl_c,
-            "r_medio": 2.80,
+            "r_medio": tf_r_medio,
         }
 
     summary_categories = {

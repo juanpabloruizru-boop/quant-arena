@@ -70,6 +70,14 @@ def open_trade(
     tp2_price: float | None = None,
     tp3_price: float | None = None,
     rr_ratio: str | float | None = None,
+    atr14: float | None = None,
+    dist_sl: float | None = None,
+    peak_r: float = 0.0,
+    mfe_r: float = 0.0,
+    mae_r: float = 0.0,
+    ai_verdict: str = "",
+    ai_confidence: int | None = None,
+    ai_model: str = "",
 ) -> dict[str, Any]:
     """Registra una operación abierta POR EL USUARIO o AUTOPILOT (tag/ts opcionales, M6.3).
 
@@ -126,6 +134,14 @@ def open_trade(
         "rr_ratio": rr_ratio or (f"1 : {rr_neto_inicial:.1f}" if rr_neto_inicial else "1 : 3.0"),
         "thesis": thesis,
         "ai_reasoning": ai_reasoning,
+        "atr14": None if atr14 is None else float(atr14),
+        "dist_sl": None if dist_sl is None else float(dist_sl),
+        "peak_r": float(peak_r),
+        "mfe_r": float(mfe_r),
+        "mae_r": float(mae_r),
+        "ai_verdict": ai_verdict,
+        "ai_confidence": ai_confidence,
+        "ai_model": ai_model,
     }
     return _append(root, rec)
 
@@ -204,12 +220,12 @@ def close_trade(
         else:
             try:
                 costs = load_costs(root)
-                calc_trade = dict(matched_open)
-                calc_trade["exit_price"] = float(exit_price)
-                res_pnl = realized_pnl_usd(calc_trade, costs)
-                rec["pnl_neto_usd"] = res_pnl["pnl_neto_usd"]
             except Exception:
-                pass
+                costs = {"spot": {"taker_fee": 0.001}, "perp_usdm": {"taker_fee": 0.0005}}
+            calc_trade = dict(matched_open)
+            calc_trade["exit_price"] = float(exit_price)
+            res_pnl = realized_pnl_usd(calc_trade, costs)
+            rec["pnl_neto_usd"] = res_pnl["pnl_neto_usd"]
     elif pnl_neto_usd is not None:
         rec["pnl_neto_usd"] = float(pnl_neto_usd)
 

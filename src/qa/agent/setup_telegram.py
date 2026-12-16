@@ -33,24 +33,29 @@ def get_bot_info(token: str) -> dict[str, Any] | None:
             if resp.status_code == 200:
                 data = resp.json()
                 if data.get("ok"):
-                    return data.get("result", {})
+                    res = data.get("result", {})
+                    return dict(res) if isinstance(res, dict) else None
     except Exception:
         pass
     return None
 
 
+def _as_int_chat_id(val: Any) -> int | None:
+    return int(val) if isinstance(val, int) else None
+
+
 def extract_chat_id(update: dict[str, Any]) -> int | None:
     """Extrae el chat_id de diversas estructuras de actualización de Telegram."""
     if "message" in update and "chat" in update["message"]:
-        return update["message"]["chat"].get("id")
+        return _as_int_chat_id(update["message"]["chat"].get("id"))
     if "my_chat_member" in update and "chat" in update["my_chat_member"]:
-        return update["my_chat_member"]["chat"].get("id")
+        return _as_int_chat_id(update["my_chat_member"]["chat"].get("id"))
     if "channel_post" in update and "chat" in update["channel_post"]:
-        return update["channel_post"]["chat"].get("id")
+        return _as_int_chat_id(update["channel_post"]["chat"].get("id"))
     if "callback_query" in update:
         msg = update["callback_query"].get("message", {})
         if "chat" in msg:
-            return msg["chat"].get("id")
+            return _as_int_chat_id(msg["chat"].get("id"))
     return None
 
 

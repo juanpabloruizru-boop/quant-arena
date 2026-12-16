@@ -15,6 +15,14 @@ echo para autorizar tu cuenta de GitHub de forma segura con Git Credential Manag
 echo.
 pause
 echo.
+echo Sincronizando cambios remotos (git pull --rebase --autostash)...
+git pull --rebase --autostash origin main
+if %errorlevel% neq 0 (
+    echo [ERROR] No se pudo sincronizar con origin/main. Resuelve conflictos antes de subir.
+    pause
+    exit /b %errorlevel%
+)
+echo.
 echo Subiendo cambios a GitHub...
 git push -u origin main
 echo.

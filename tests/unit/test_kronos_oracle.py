@@ -130,7 +130,7 @@ def test_kronos_multi_horizon_helper() -> None:
     df_4h = _make_synthetic_ohlcv(60, seed=11)
     df_1h = _make_synthetic_ohlcv(60, seed=22)
     frames = {"BTCUSDT": {"4h": df_4h, "1h": df_1h}}
-    multi = evaluate_kronos_multi_horizon(frames, symbols=("BTCUSDT",))
+    multi = evaluate_kronos_multi_horizon(frames, symbols=["BTCUSDT"])
     assert "BTCUSDT" in multi
     assert "4h" in multi["BTCUSDT"]
     assert "1h" in multi["BTCUSDT"]

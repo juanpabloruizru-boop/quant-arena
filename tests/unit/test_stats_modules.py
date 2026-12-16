@@ -73,13 +73,13 @@ def test_walk_forward_purged_no_overlap() -> None:
     folds = walk_forward_purged(900, n_folds=6, embargo=20, formation=10)
     assert len(folds) >= 4
     for tr, te in folds:
-        assert tr.max() + 10 + 20 <= te.min()
+        assert int(np.max(tr)) + 10 + 20 <= int(np.min(te))
 
 
 def test_stationary_bootstrap_shape_and_range() -> None:
     idx = stationary_bootstrap_indices(500, 20, 100, seed=7)
     assert idx.shape == (100, 500)
-    assert idx.min() >= 0 and idx.max() < 500
+    assert int(np.min(idx)) >= 0 and int(np.max(idx)) < 500
 
 
 def test_newey_west_ge_naive_con_autocorrelacion() -> None:

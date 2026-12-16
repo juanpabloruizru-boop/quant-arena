@@ -76,12 +76,12 @@ def reality_check_pvalue(
     """excess_returns: (T, k) exceso diario (estrategia - benchmark) por candidata."""
     m = np.asarray(excess_returns, dtype=np.float64)
     t_obs, k = m.shape
-    v_obs = float(m.mean(axis=0).max())
+    v_obs = float(np.max(m.mean(axis=0)))
     centered = m - m.mean(axis=0, keepdims=True)
     idx = stationary_bootstrap_indices(t_obs, mean_block, n_boot, seed)
     boot_max = np.empty(n_boot)
     for b in range(n_boot):
-        boot_max[b] = centered[idx[b]].mean(axis=0).max()
-    p = float((boot_max >= v_obs).mean())
-    best = int(m.mean(axis=0).argmax())
+        boot_max[b] = float(np.max(centered[idx[b]].mean(axis=0)))
+    p = float(np.mean(boot_max >= v_obs))
+    best = int(np.argmax(m.mean(axis=0)))
     return {"v_obs": v_obs, "p_value": p, "best_candidate": best, "n_boot": n_boot}

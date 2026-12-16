@@ -13,6 +13,7 @@ publicos de lectura; el alcance de este test es el paquete productivo src/qa.
 from __future__ import annotations
 
 import ast
+import subprocess
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -97,9 +98,24 @@ def test_no_secret_like_text() -> None:
 
 
 def test_env_is_gitignored() -> None:
+    """Verifica que .env está en .gitignore y no está trackeado por Git (aunque exista local)."""
     gitignore = (REPO / ".gitignore").read_text(encoding="utf-8")
-    assert ".env" in gitignore.splitlines()
-    assert not (REPO / ".env").exists(), ".env commiteado: prohibido"
+    assert ".env" in [line.strip() for line in gitignore.splitlines()]
+    tracked = subprocess.check_output(
+        ["git", "ls-files", ".env"],
+        cwd=REPO,
+        text=True,
+    ).strip()
+    assert tracked == "", f".env está trackeado por Git: {tracked}"
+
+
+def test_no_hardcoded_telegram_chat_id() -> None:
+    """No debe existir chat_id personal hardcodeado en src/qa."""
+    offenders: list[str] = []
+    for f in _py_files():
+        if "8552827176" in f.read_text(encoding="utf-8"):
+            offenders.append(str(f))
+    assert not offenders, f"chat_id personal hardcodeado detectado: {offenders}"
 
 
 def test_gemini_ai_keys_are_allowed() -> None:

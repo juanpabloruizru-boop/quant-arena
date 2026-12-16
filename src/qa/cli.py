@@ -123,9 +123,16 @@ def research_run(
 
     _sys.argv = ["run_m3a", "--family", hypothesis.lower()]
     _repo = _Path(__file__).resolve().parents[2]
+    script_path = _repo / "scripts" / "run_m3a.py"
+    if not script_path.exists():
+        typer.echo(
+            f"Script no disponible: {script_path}. "
+            "Usa `qa.research.m3a` o los runners de `src/qa/research/` directamente."
+        )
+        raise typer.Exit(code=1)
     exec(
-        compile((_repo / "scripts" / "run_m3a.py").read_text(), "run_m3a", "exec"),
-        {"__name__": "__main__", "__file__": str(_repo / "scripts" / "run_m3a.py")},
+        compile(script_path.read_text(), "run_m3a", "exec"),
+        {"__name__": "__main__", "__file__": str(script_path)},
     )
 
 
@@ -341,6 +348,25 @@ def agent_run() -> None:
 
     cap_records_pre = load_capital(root)
     cap_aportado = net_contributed(cap_records_pre) if cap_records_pre else 1000.0
+    pre_prices: dict[str, float] = {
+        sym: float(px) for sym, px in live_spot_prices.items() if px and px > 0
+    }
+    for sym, frames in live["klines"].items():
+        if sym not in pre_prices:
+            for tf in ("1h", "4h", "1d"):
+                df = frames.get(tf)
+                if df is not None and not df.empty:
+                    pre_prices[sym] = float(df["close"].iloc[-1])
+                    break
+    # Usar equity vivo (patrimonio_total) para sizing y Portfolio Heat;
+    # fallback seguro a cap_aportado si no hay registros o si el equity calculado es <= 0.
+    capital_autopilot = cap_aportado
+    if cap_records_pre:
+        st_pre = compute_status(cap_records_pre, trades_pre, pre_prices, costs)
+        patrimonio_vivo = float(st_pre.get("patrimonio_total") or 0.0)
+        if patrimonio_vivo > 0:
+            capital_autopilot = patrimonio_vivo
+
     funding_dict = {
         s: float(live.get("premium", {}).get(s, {}).get("last_funding_rate", 0.0))
         for s in all_syms
@@ -348,11 +374,11 @@ def agent_run() -> None:
     auto_res = gestionar_y_ejecutar(
         root,
         live["klines"],
-        capital_total=cap_aportado,
+        capital_total=capital_autopilot,
         max_open_ops=6,
         live_prices=live_spot_prices,
         funding_rates=funding_dict,
-        news_headlines=[n.title for n in news_items],
+        news_headlines=news_items,
     )
 
     # 2. EJECUCIÓN AUTÓNOMA MOTOR 2: SNIPER INTRADÍA (1H - STOCKBEE / VCP)
@@ -623,6 +649,15 @@ def agent_run() -> None:
         ]
         csv_rows: list[dict[str, Any]] = []
         for r in (audit_fut.get("master_rows") or []):
+            is_closed_fut = r.get("order_state") == "CLOSED"
+            if is_closed_fut:
+                pnl_pct_fut = r.get("pnl_pct")
+                if pnl_pct_fut is None:
+                    sz_fut = float(r.get("size_usd") or 0.0)
+                    pnl_net_fut = float(r.get("pnl_neto_usd") or 0.0)
+                    pnl_pct_fut = round(pnl_net_fut / sz_fut * 100.0, 2) if sz_fut > 0 else 0.0
+            else:
+                pnl_pct_fut = r.get("pnl_vivo_pct")
             csv_rows.append({
                 "id": r.get("id"),
                 "tipo_libro": "FUTUROS",
@@ -639,7 +674,7 @@ def agent_run() -> None:
                 "tp": r.get("tp2"),
                 "rr_neto": r.get("rr_neto"),
                 "pnl_neto_usd": r.get("pnl_neto_usd"),
-                "pnl_pct": r.get("pnl_vivo_pct"),
+                "pnl_pct": pnl_pct_fut,
                 "r_multiplo": r.get("r_multiplo"),
                 "tag": r.get("tag"),
                 "thesis_or_note": r.get("thesis"),
@@ -1400,14 +1435,29 @@ def capital_hard_reset(
     cap_path.write_text("", encoding="utf-8")
     set_capital(root, amount, note)
 
-    # 4. Limpiar CSVs estadísticos
+    # 4. Limpiar libros adicionales y estado operativo (Sniper, memoria, caché IA, Telegram)
+    for extra_jsonl in ("user_sniper.jsonl", "trader_memory.jsonl"):
+        ep = root / "ledger" / extra_jsonl
+        if ep.exists():
+            with contextlib.suppress(Exception):
+                ep.write_text("", encoding="utf-8")
+    for extra_json in ("ai_brain_state.json", "telegram_sent_signals.json"):
+        jp = root / "ledger" / extra_json
+        if jp.exists():
+            with contextlib.suppress(Exception):
+                jp.unlink()
+
+    # 5. Limpiar CSVs estadísticos
     for csv_file in ("trades_statistical_log.csv", "audit_futures.csv", "audit_spot.csv"):
         p = root / "ledger" / csv_file
         if p.exists():
             with contextlib.suppress(Exception):
                 p.unlink()
 
-    typer.echo(f"hard-reset completado: capital=${amount:,.2f} USD (Futuros y Spot reiniciados)")
+    typer.echo(
+        f"hard-reset completado: capital=${amount:,.2f} USD "
+        "(Futuros, Spot, Sniper y estado operativo reiniciados)"
+    )
 
 
 if __name__ == "__main__":

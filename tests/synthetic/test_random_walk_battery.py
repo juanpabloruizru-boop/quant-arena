@@ -34,7 +34,7 @@ def _random_positions(rng: np.random.Generator, length: int) -> np.ndarray:
     kernel = np.ones(k) / k
     sm = np.convolve(raw, kernel, mode="same")
     span = float(np.ptp(sm))
-    w: np.ndarray = np.clip((sm - sm.min()) / (span + 1e-12), 0.0, 1.0)
+    w: np.ndarray = np.clip((sm - float(np.min(sm))) / (span + 1e-12), 0.0, 1.0)
     return w
 
 
@@ -61,7 +61,7 @@ def test_random_walk_battery() -> None:
 
         def _mdd(x: np.ndarray) -> float:
             w = np.cumprod(1.0 + x)
-            return float((1.0 - w / np.maximum.accumulate(w)).max())
+            return float(np.max(1.0 - w / np.maximum.accumulate(w)))
 
         d_obs = _mdd(strat) - _mdd(bench)
         perms = circular_block_permutations(pos, 20, N_PERM, seed=SEED + s)

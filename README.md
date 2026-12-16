@@ -17,7 +17,9 @@
 El sistema opera bajo una doble arquitectura sinérgica:
 
 1. **Laboratorio de Investigación y Verificación Empírica (M0 – M5)**: Plataforma determinista para el diseño, contraste y validación estadística de hipótesis sistemáticas de baja frecuencia (H1: *Trend Following con Volatility Targeting*, H2: *Cross-Sectional Momentum en universo Point-in-Time*, H3: *Cash-and-Carry Spot-Perpetual Delta-Neutral*). Implementa control estricto de tasas de falso descubrimiento (FWER / FDR), validación cruzada combinatoria purgada con embargo (**CPCV**), prueba de sobreajuste de backtests (**CSCV / PBO**), **Deflated Sharpe Ratio (DSR)**, **Reality Check de White** y **Superior Predictive Ability (SPA) de Hansen** sobre un dataset con holdout sellado criptográficamente con anclaje en blockchain mediante **OpenTimestamps (OTS)**.
-2. **Agente Autónomo de Ejecución "Conquistador" (M6.3)**: Motor algorítmico continuo de **Paper Trading** de alta fidelidad sobre una cartera simulada de referencia de **$1,000 USD**. Analiza en tiempo real un universo de los 10 activos de mayor liquidez de Binance en marcos temporales múltiples (**1H, 4H, 1D, 1W**), evaluando indicadores técnicos causales normalizados, gestionando posiciones abiertas con disciplina geométrica neta ($R:R \ge 2.0\text{x}$ a $2.8\text{x}$), ejecutando entradas inmediatas a mercado y órdenes límite en retroceso técnico (*pullback*), aplicando *trailing stops* a *Break-Even* al alcanzar objetivos parciales (TP1) y auditando cada evento en libros contables inmutables (*append-only ledger*) encadenados mediante funciones de hash **SHA-256**.
+2. **Agente Autónomo de Ejecución "Conquistador" & Motores Activos (M6.3–M6.5)**: Sistema de **Paper Trading** de alta fidelidad con cuentas segregadas de **$1,000 USD** por motor (`Autopilot 4H`, `Sniper 1H` y `Spot & Ciclos`):
+   * **`CRUISE_ELITE` (Autopilot 4H y Sniper 1H)**: Opera la cesta élite de **4 activos** (**BTCUSDT, ETHUSDT, SOLUSDT, SUIUSDT**; blacklist: `ZECUSDT, XRPUSDT`), mientras `config/watchlist.yaml` monitoriza **5 activos** (`BTCUSDT, ETHUSDT, SOLUSDT, BNBUSDT, XRPUSDT`).
+   * **Disciplina de Riesgo y Salidas**: Riesgo base del **3.5%** en Autopilot 4H (techo de **Portfolio Heat `<= 25%`** y margen acumulado `<= 85%`) y **2.0%** en Sniper 1H; ratio mínimo neto $R:R \ge 2.0\text{x}$. Esquemas reales de TP: **25% / 75%** en Autopilot 4H (con trailing anti-wick y piramidación protectora +25% desde `+4.0R`), **50% / 50%** en Sniper 1H (Break-Even tras TP1) y **30% / 40% / 30%** en Spot M6.5. Toda operación y flujo de capital se audita en libros contables *append-only* encadenados mediante hashes **SHA-256**.
 
 ### Características Operativas Clave
 
@@ -38,8 +40,9 @@ El mercado de criptomonedas exhibe anomalías estadísticas pronunciadas derivad
 
 ```
                                       ┌─────────────────────────────────────────────────────────┐
-                                      │              UNIVERSO QUANT-ARENA (10 Activos)          │
-                                      │  BTC, ETH, SOL, BNB, XRP, ZEC, NEAR, SUI, UNI, DOGE    │
+                                      │           CESTA OPERATIVA CRUISE_ELITE (4 Activos)      │
+                                      │              BTCUSDT, ETHUSDT, SOLUSDT, SUIUSDT         │
+                                      │    (Watchlist config/watchlist.yaml: 5 | Blacklist: 2) │
                                       └────────────────────────────┬────────────────────────────┘
                                                                    │
                                   ┌────────────────────────────────┼────────────────────────────────┐
@@ -52,16 +55,16 @@ El mercado de criptomonedas exhibe anomalías estadísticas pronunciadas derivad
                                   └────────────────────────────────┼────────────────────────────────┘
                                                                    ▼
                                       ┌─────────────────────────────────────────────────────────┐
-                                      │        MOTOR AUTÓNOMO M6.3: "CONQUISTADOR" (Multi-TF)   │
-                                      │   Scoring Multi-Factorial (0..100) en 1H, 4H, 1D, 1W    │
-                                      │        EMA Alignment + MACD + RSI + RVOL Filter         │
+                                      │      MOTORES AUTÓNOMOS: AUTOPILOT 4H + SNIPER 1H + SPOT │
+                                      │  Scoring Multi-Factorial + Oráculo Kronos + Jefe IA     │
+                                      │   Autopilot 4H (25%/75%) | Sniper 1H (50%/50%) | Spot   │
                                       └────────────────────────────┬────────────────────────────┘
                                                                    │
                                                                    ▼
                                       ┌─────────────────────────────────────────────────────────┐
                                       │      FILTRO GEOMÉTRICO NETO & CONTROL DE RIESGO         │
                                       │   R:R Neto >= 2.0x (descontando comisiones round-trip)  │
-                                      │   Risk Sizing: 1.5% Equity ($15 USD) | Heat <= 10%      │
+                                      │   Autopilot: 3.5% base | Heat <= 25% | Margen <= 85%    │
                                       └─────────────────────────────────────────────────────────┘
 ```
 
@@ -121,12 +124,12 @@ $$\text{Score} = \min \Big(100, \, S_{\text{EMAs}} + S_{\text{MACD}} + S_{\text{
 
 La preservación del capital domina cualquier hipótesis de rentabilidad. El sistema incorpora un marco de gestión de riesgos en capas:
 
-#### 1. Dimensionamiento Dinámico Adaptativo (Half-Kelly / Volatility Targeting)
-Cada operación modula su fracción de riesgo de capital en función del score de convicción y el régimen de volatilidad relativa respecto a su media histórica, acotado entre un mínimo de 0.75% y un máximo de 2.50%:
+#### 1. Dimensionamiento Dinámico Adaptativo y Capital Base
+Cada motor ajusta el tamaño de posición a partir del riesgo base de su cuenta (`3.5%` adaptativo en **Autopilot 4H CRUISE PRO**, `2.0%` en **Sniper 1H** sobre su capital segregado de `$1,000 USD`), acotado además por un techo estricto de margen por operación (`<= 25%`) y acumulado (`<= 85%` de capital):
 
-$$\text{Risk\%} = \text{clip}\left(0.015 \times \left(\frac{\text{Score}}{70}\right) \times \left(\frac{\overline{ATR}_{80}}{ATR_{14, t}}\right), \, 0.0075, \, 0.025\right)$$
+$$\text{Risk\%}_{4H} = \text{clip}\left(0.035 \times \left(\frac{\text{Score}}{70}\right) \times \left(\frac{\overline{ATR}_{80}}{ATR_{14, t}}\right), \, 0.02, \, 0.05\right)$$
 
-$$\text{Riesgo}_{\text{USD}} = \text{Patrimonio Total} \times \text{Risk\%}$$
+$$\text{Riesgo}_{\text{USD}} = \text{Patrimonio Vivo} \times \text{Risk\%}$$
 
 $$\text{Distancia al SL (\%)} = \frac{|\text{Precio Entrada} - \text{Stop Loss}|}{\text{Precio Entrada}}$$
 
@@ -135,42 +138,29 @@ $$\text{Tamaño Posición (Nocional USD)} = \frac{\text{Riesgo}_{\text{USD}}}{\m
 $$\text{Margen Requerido (USD)} = \frac{\text{Tamaño Posición (USD)}}{\text{Apalancamiento}}$$
 
 #### 2. Parámetros Geométricos Asimétricos basados en ATR
-Los niveles de salida son calculados dinámicamente mediante la volatilidad intrínseca del activo:
+Los niveles de salida se calculan dinámicamente según la volatilidad intrínseca del activo (`dist_sl = max(1.5 * ATR14, 0.02 * Entry)` en futuros):
 
-$$\text{dist\_sl} = \max\Big(1.5 \times ATR_{14}, \, 0.015 \times \text{Entry}\Big)$$
+* **Autopilot 4H (LONG / SHORT):** `TP1 = +1.8R`, `TP2 = +3.0R`, `TP3 = +4.5R`.
+* **Sniper 1H:** `SL` en extremo de mecha / `1.2 * ATR14`, `TP1 = +1.8R`, `TP2 = +3.0R`.
+* **Spot & Ciclos M6.5:** Zonas fijas de acumulación y objetivos `TP1` / `TP2` / `TP3` escalonados con `sl_spot` activo en todos los estados.
 
-Para posiciones largas (*LONG*):
-* $\text{Stop Loss (SL)} = \text{Entry} - \text{dist\_sl}$
-* $\text{Take Profit 1 (TP1)} = \text{Entry} + 1.6 \times \text{dist\_sl}$
-* $\text{Take Profit 2 (TP2)} = \text{Entry} + 2.8 \times \text{dist\_sl}$
+#### 3. Tomas Parciales Reales por Motor y Trailing Anti-Wick
+1. **Autopilot 4H (Cruise PRO):** Al tocar **TP1** cierra el **25%** del nocional, reduce proporcionalmente `margin_usd` y activa el Trailing Stop estructural / Anti-Wick; en **TP2** liquida el **75% remanente**. Si el trade supera `+4.0R` con trailing asegurando `>= +1.5R`, puede ejecutar piramidación protectora (`+25%`) con SL blindado a riesgo cero (`>= +0.5R`).
+2. **Sniper 1H:** Al tocar **TP1** cierra el **50%** y mueve el SL a Break-Even (`Entry`); en **TP2** cierra el **50% restante**.
+3. **Spot M6.5:** Ejecución secuencial de **30%** en TP1, **40%** en TP2 y **30%** restante en TP3 (o cierre remanente por `sl_spot`).
 
-Para posiciones cortas (*SHORT*):
-* $\text{Stop Loss (SL)} = \text{Entry} + \text{dist\_sl}$
-* $\text{Take Profit 1 (TP1)} = \text{Entry} - 1.6 \times \text{dist\_sl}$
-* $\text{Take Profit 2 (TP2)} = \text{Entry} - 2.8 \times \text{dist\_sl}$
-
-#### 3. Cierre Parcial del 50% en TP1 y Trailing Stop Protector Anti-Wick
-Al alcanzar TP1 ($1.6 \times dist\_sl$), el motor ejecuta:
-1. **Liquidación Parcial del 50%**: Se cierra la mitad del nocional, acreditando inmediatamente el PnL neto realizado en el ledger y reduciendo a la mitad el capital expuesto.
-2. **Trailing Stop Protector Anti-Wick**: El Stop Loss se eleva como mínimo al precio de entrada (*Break-Even*), y a medida que el precio avanza hacia TP2, el Stop Loss sigue al mercado a una distancia prudencial:
-   $$\text{Trailing SL (LONG)} = \max\Big(SL_{\text{actual}}, \, \text{Entry}, \, \text{Precio Actual} - 1.2 \times ATR_{14}\Big)$$
-   $$\text{Trailing SL (SHORT)} = \min\Big(SL_{\text{actual}}, \, \text{Entry}, \, \text{Precio Actual} + 1.2 \times ATR_{14}\Big)$$
-   Evitando liquidaciones prematuras provocadas por mechas de volatilidad intradía (*wicks*).
-
-#### 3. Filtro de Ratio Riesgo-Beneficio Neto ($R:R_{\text{neto}} \ge 2.0\text{x}$)
+#### 4. Filtro de Ratio Riesgo-Beneficio Neto ($R:R_{\text{neto}} \ge 2.0\text{x}$) y Portfolio Heat
 Ninguna orden es aceptada si su ratio riesgo:beneficio deducidas comisiones es inferior al umbral mínimo fijado:
 
 $$R:R_{\text{neto}} = \frac{|\text{TP}_2 - \text{Entry}| - \text{Fees}_{\text{roundtrip}}}{|\text{Entry} - \text{SL}| + \text{Fees}_{\text{roundtrip}}} \ge 2.0\text{x}$$
 
-Donde las comisiones estimadas de ida y vuelta corresponden a dos ejecuciones agresivas (*taker*) según `config/costs.yaml`:
-* **Futuros USD-M**: $2 \times 0.050\% = 0.100\%$ del nocional.
-* **Mercado Spot**: $2 \times 0.100\% = 0.200\%$ del nocional.
+Donde las comisiones estimadas corresponden a `config/costs.yaml`:
+* **Futuros USD-M:** `0.02%` maker / `0.05%` taker (`0.100%` round-trip taker).
+* **Mercado Spot:** `0.10%` maker / `0.10%` taker (`0.200%` round-trip).
 
-#### 4. Gestión Dinámica de Posiciones y Regla de Break-Even
-* **Órdenes Programadas a Futuro**: Si el precio no se encuentra en la zona óptima, la orden queda en estado `PENDING_FUTURE` esperando un *pullback* técnico (ej. retroceso a $EMA_{21}$ / $SMA_{50}$) antes de activarse.
-* **Mapeo a Break-Even**: En cuanto el precio de mercado alcanza el primer objetivo (**TP1**), el algoritmo actualiza atómicamente el Stop Loss al precio de entrada exacto ($\text{SL} = \text{Entry}$), garantizando una operación libre de riesgo y asegurando la asimetría positiva hacia el TP2.
-* **Control de Calor de Cartera (*Portfolio Heat*)**: El riesgo simultáneo total en mesa se calcula como la pérdida acumulada si todos los Stop Loss saltaran simultáneamente. El sistema restringe la apertura a un máximo de 5 a 6 posiciones concurrentes con un calor total limitado al $\le 10\%$ del capital aportado:
-  $$\text{Portfolio Heat} = \frac{\sum_{i \in \text{Abiertas}} \max\big(0, \, |\text{Entry}_i - \text{SL}_i| \times Q_i\big)}{\text{Capital Aportado}} \le 0.10$$
+* **Órdenes Programadas a Futuro:** Si el precio no está en zona óptima, queda en `PENDING_FUTURE` esperando *pullback* a $EMA_{21}$ / $SMA_{50}$.
+* **Control de Calor de Cartera (*Portfolio Heat*):** Limitado por defecto a **`<= 25.0%`** del patrimonio vivo (`MAX_PORTFOLIO_HEAT_PCT = 25.0`, reducido automáticamente por `compute_market_health` o detenido por el *Circuit Breaker* ante drawdown diario/total):
+  $$\text{Portfolio Heat} = \frac{\sum_{i \in \text{Abiertas}} \text{Riesgo Vivo}_i}{\text{Patrimonio Vivo}} \le 0.25$$
 
 ---
 
@@ -232,25 +222,25 @@ flowchart TD
     end
 
     subgraph RIESGO["3. Validación Cuantitativa de Riesgo"]
-        C1{"Filtro R:R Neto<br/>R:R >= 2.0x?"}
-        C2{"Portfolio Heat Check<br/>Heat Total <= 10%?"}
-        C3{"Límite de Concurrencia<br/>Posiciones < 6?"}
-        C4["Fixed Risk Sizing<br/>(1.5% del Patrimonio = $15 USD)"]
+        C1{"Filtro R:R Neto >= 2.0x?"}
+        C2{"Portfolio Heat <= 25% y Margen <= 85%?"}
+        C3{"Cupo y Circuit Breaker OK?"}
+        C4["Sizing Adaptativo (3.5% 4H / 2.0% 1H)"]
     end
 
     subgraph EJECUCION["4. Motor de Ejecución Simulado (Paper Trading)"]
-        D1["Órdenes '⚡ AL INSTANTE'<br/>(Entrada al tick vivo sin retraso)"]
-        D2["Órdenes '🎯 PROGRAMADAS'<br/>(Límite a pullback EMA21/SMA50)"]
-        D3["Cartera Spot & Ciclos<br/>(Zonas fijas inmutables a 1x)"]
+        D1["Autopilot 4H (CRUISE_ELITE)"]
+        D2["Sniper 1H (Stockbee / VCP)"]
+        D3["Cartera Spot M6.5 (Zonas fijas 1x)"]
     end
 
     subgraph MONITOREO["5. Monitoreo Activo & Salidas"]
         E1{"Precio alcanza TP1?"}
-        E2["Cierre Parcial 50% + Trailing Anti-Wick<br/>max(Entry, Precio - 1.2*ATR14)"]
-        E3{"Precio alcanza TP2?"}
-        E4["Take Profit 2 Final (Salida Total)"]
+        E2["4H: 25% + Anti-Wick | 1H: 50% + BE | Spot: 30%"]
+        E3{"Precio alcanza TP2/TP3?"}
+        E4["4H: 75% | 1H: 50% | Spot: 40% / 30%"]
         E5{"Precio alcanza SL/Trailing?"}
-        E6["Stop Loss / Trailing Ejecutado"]
+        E6["Stop Loss / Trailing / sl_spot Ejecutado"]
     end
 
     subgraph AUDITORIA["6. Libros Contables Inmutables (SHA-256)"]
@@ -285,28 +275,39 @@ flowchart TD
 
 ```text
 QUANT-ARENA/
+├── .github/workflows/           # Automatización Cloud y CI (ruff, mypy, pytest)
+│   ├── ci.yml                   # Pipeline CI en push y pull_request sobre main
+│   └── quant_arena_cloud.yml    # Ejecución autónoma programada + GitHub Pages
 ├── CONSOLA_COMANDOS.bat         # Consola de Windows con entorno virtual activado
 ├── EJECUTAR_QUANT_ARENA.bat     # Lanzador 1-Click: Ejecuta el Agente y abre el Dashboard
+├── MONITOR_EN_VIVO.bat          # Bucle de monitoreo continuo con anti-sleep en Windows
 ├── REINICIAR_DESDE_CERO.bat     # Limpieza segura de historial y reinicio en $1,000 USD
-├── pyproject.toml               # Configuración central del paquete y dependencias exactas
+├── SUBIR_A_GITHUB.bat           # Sincronización rebase + push hacia origin/main
+├── SUBIR_A_LA_NUBE_GRATIS.md    # Guía de despliegue en GitHub Actions + Pages
+├── pyproject.toml               # Configuración central del paquete, Ruff y Mypy strict
 ├── README.md                    # Esta documentación técnica y cuantitativa
 │
 ├── config/                      # Archivos de configuración operativa y gobernanza
 │   ├── costs.yaml               # Comisiones maker/taker verificadas y tramos de slippage
-│   └── watchlist.yaml           # Universo de 10 activos, parámetros de riesgo y feeds RSS
+│   └── watchlist.yaml           # Watchlist (5 activos), blacklist (2), feeds RSS y choques
 │
 ├── docs/                        # Documentación complementaria y metodológica
 │   ├── GLOSARIO.md              # Glosario técnico y financiero detallado
 │   ├── GUIA_MODIFICACION_JP.md  # Manual de operación rápida para el usuario
-│   └── TRAZABILIDAD_PROYECTO.md # Resumen evolutivo de los hitos M0 a M6
+│   └── TRAZABILIDAD_PROYECTO.md # Resumen de arquitectura actual e historial M0–M6
 │
 ├── ledger/                      # Libros contables inmutables (append-only SHA-256)
+│   ├── ai_brain_state.json      # Caché normalizado (symbol|direction|timeframe) de IA
 │   ├── audit_futures.csv        # Registro tabulado de auditoría de contratos de futuros
 │   ├── audit_spot.csv           # Registro tabulado de auditoría de posiciones spot
-│   ├── trades_statistical_log.csv # Métricas estadísticas de cada operación ejecutada
+│   ├── telegram_sent_signals.json # Registro de deduplicación de alertas enviadas
+│   ├── trader_memory.jsonl      # Memoria post-mortem de operaciones cerradas
+│   ├── trades_statistical_log.csv # Métricas estadísticas consolidadas
+│   ├── trials.duckdb            # Base de datos OLAP de ensayos de investigación
 │   ├── user_capital.jsonl       # Libro mayor de depósitos, retiros y saldo de capital
+│   ├── user_sniper.jsonl        # Libro segregado SHA-256 del motor Sniper 1H
 │   ├── user_spot.jsonl          # Registro criptográfico de planes y compras spot
-│   └── user_trades.jsonl        # Historial encadenado de operaciones abiertas y cerradas
+│   └── user_trades.jsonl        # Historial encadenado de Autopilot 4H
 │
 ├── reports/                     # Reportes generados y presentación de resultados
 │   └── dashboard/
@@ -315,65 +316,43 @@ QUANT-ARENA/
 ├── src/qa/                      # Código fuente principal de QUANT-ARENA
 │   ├── __init__.py
 │   ├── cli.py                   # Orquestador maestro de línea de comandos (Typer)
+│   ├── _pandas_compat.py        # Capa pure-Python/NumPy compatible con Pandas
 │   ├── _yaml_compat.py          # Adaptador de compatibilidad para pure-Python PyYAML
 │   │
-│   ├── agent/                   # Subsistema del Agente Autónomo Conquistador
+│   ├── agent/                   # Subsistema del Agente Autónomo (4H, 1H y Spot)
+│   │   ├── anti_sleep.py        # Prevención de suspensión en Windows para monitoreo 24/7
 │   │   ├── audit.py             # Motor de auditoría contable (Win Rate, PF, Expectancy)
-│   │   ├── autopilot.py         # Motor de decisión, scoring y ejecución continua (M6.3)
+│   │   ├── autopilot.py         # Motor Cruise PRO 4H (`CRUISE_ELITE`: 4 activos)
+│   │   ├── brain.py             # Jefe de Mesa IA (Gemini read-only con caché 3D)
 │   │   ├── capital.py           # Ecuación patrimonial, equity vivo y cálculo de heat
 │   │   ├── chain.py             # Implementación de la cadena de hashes SHA-256
-│   │   ├── geometry.py          # Aritmética de riesgo/beneficio, comisiones y break-even
-│   │   ├── live.py              # Ingesta pública de velas recientes y tasas de funding
+│   │   ├── geometry.py          # Aritmética de riesgo/beneficio, margen y anti-wick
+│   │   ├── kronos_oracle.py     # Oráculo probabilístico Monte Carlo de velas
+│   │   ├── live.py              # Ingesta pública Binance + funding BTC/ETH/SOL/SUI
 │   │   ├── news.py              # Parser de noticias RSS y termómetro de choques macro
-│   │   ├── notifications.py     # Conector seguro de alertas Telegram y Discord Webhooks
+│   │   ├── notifications.py     # Conector seguro Telegram / Discord por env vars
+│   │   ├── setup_telegram.py    # Asistente CLI de configuración inicial de Telegram
 │   │   ├── signals.py           # Cálculo de estados de señales y niveles operativos
-│   │   ├── spot.py              # Cartera Spot y Ciclos con zonas fijas inmutables
+│   │   ├── skills_engine.py     # Discipline Gate, Circuit Breaker y memoria de trading
+│   │   ├── sniper.py            # Motor Sniper Intradía 1H (Stockbee / VCP)
+│   │   ├── spot.py              # Cartera Spot & Ciclos M6.5 con zonas fijas inmutables
 │   │   ├── telemetry.py         # Telemetría de volatilidad, ATR y geometría de mercado
 │   │   └── tracker.py           # Gestor de transacciones y verificación de integridad
 │   │
 │   ├── backtest/                # Motor de simulación histórica vectorizada
-│   │   ├── costs.py             # Modelado de comisiones y slippage por participación
-│   │   ├── data_access.py       # Capa de abstracción de datos para backtests
-│   │   ├── engine.py            # Motor vectorizado t+1 libre de look-ahead bias
-│   │   ├── seal.py              # Gestión y verificación del holdout sellado
-│   │   └── trials.py            # Context manager y ledger DuckDB de trials
-│   │
 │   ├── data/                    # Pipeline de adquisición y curación de datos
-│   │   ├── client.py            # Cliente HTTP con rate-limiting y peso por minuto
-│   │   ├── curate.py            # Limpieza, alineación temporal y control de duplicados
-│   │   ├── klines.py            # Paginación y formateo de velas OHLCV
-│   │   ├── manifest.py          # Generador y verificador de manifiestos SHA-256
-│   │   ├── paths.py             # Resolución canónica de rutas del sistema
-│   │   ├── pit.py               # Constructor del universo Point-in-Time (PIT)
-│   │   ├── quality.py           # Diagnósticos de integridad y completitud de datos
-│   │   ├── sync.py              # Sincronización inmutable de datos históricos crudos
-│   │   └── timestamps.py        # Normalización estricta de marcas de tiempo UTC
-│   │
 │   ├── features/                # Ingeniería de variables predictivas e indicadores
-│   │   └── indicators.py        # Indicadores causales (SMA, ATR, Volatilidad realizada)
-│   │
 │   ├── forward/                 # Forward paper testing
-│   │   └── paper.py             # Motor de ejecución forward t+1 en tiempo real
-│   │
-│   ├── report/                  # Generación de interfaces y documentos
+│   ├── report/                  # Generación del dashboard HTML
 │   │   └── dashboard.py         # Renderizador del panel interactivo HTML
-│   │
-│   ├── research/                # Módulos de contraste de hipótesis de investigación
+│   ├── research/                # Investigación y backtesting M3–M6 sin look-ahead
+│   │   ├── backtest_runner.py   # Runner M6.3 multi-activo (10 activos)
+│   │   ├── cruise_pro_runner.py # Simulador CRUISE PRO (4H + rotación 30D)
 │   │   ├── m3a.py               # Evaluación in-sample y selección de celdas
-│   │   └── m3b.py               # Desprecintado único y contraste sobre holdout
-│   │
+│   │   ├── m3b.py               # Desprecintado único y contraste sobre holdout
+│   │   └── multi_horizon_runner.py # Evaluación conjunta Sprint/Cruise/Marathon
 │   ├── stats/                   # Métricas estadísticas y validación anti-sobreajuste
-│   │   ├── benchmarks.py        # Benchmarks B&H normalizados por exposición
-│   │   ├── bootstrap.py         # Algoritmos de bootstrap por bloques estacionario
-│   │   ├── cpcv.py              # Validación combinatoria purgada con embargo (CPCV)
-│   │   ├── dsr.py               # Deflated Sharpe Ratio (Bailey & López de Prado)
-│   │   ├── metrics.py           # Métricas financieras (Sharpe, Sortino, Calmar, MDD)
-│   │   └── spa.py               # Reality Check de White y PBO vía CSCV
-│   │
-│   └── strategies/              # Definición de las 22 celdas pre-registradas
-│       ├── h1.py                # Time-Series Trend Following (12 celdas)
-│       ├── h2.py                # Cross-Sectional Momentum PIT (6 celdas)
-│       └── h3.py                # Carry Spot-Perp Delta-Neutral (4 celdas)
+│   └── strategies/              # Definición de las 22 celdas pre-registradas (h1/h2/h3)
 │
 └── tests/                       # Suite de pruebas automatizadas
     ├── property/                # Pruebas basadas en propiedades (invarianza PIT)
@@ -433,14 +412,21 @@ QA_ENV_MODE=paper
 # Capital Simulado Inicial de Referencia (USD)
 QA_CAPITAL_INITIAL=1000.00
 
-# Límite Máximo de Pérdida por Operación (1.5% = 0.015)
-QA_RISK_PER_TRADE_PCT=0.015
+# Límite Máximo Base de Riesgo en Autopilot 4H (3.5% = 0.035)
+QA_RISK_PER_TRADE_PCT=0.035
 
 # Ratio Riesgo-Beneficio Mínimo Neto Exigido
 QA_MIN_RR_RATIO=2.00
 
-# Límite Estricto de Calor de Cartera (Portfolio Heat <= 10%)
-QA_MAX_PORTFOLIO_HEAT=0.10
+# Límite Estricto de Calor de Cartera (Portfolio Heat <= 25%)
+QA_MAX_PORTFOLIO_HEAT=0.25
+
+# Variables opcionales de alertas y IA de solo lectura (nunca hardcodear credenciales)
+# QA_TELEGRAM_BOT_TOKEN=
+# QA_TELEGRAM_CHAT_ID=
+# QA_DISCORD_WEBHOOK_URL=
+# QA_GEMINI_API_KEY=
+# QA_GEMINI_MODEL=gemini-2.5-flash
 
 # Presupuesto de Peso de Consultas por Minuto a la API Pública de Binance
 QA_BINANCE_RATE_LIMIT_WEIGHT=1200
@@ -459,15 +445,17 @@ QA_RANDOM_SEED=20261026
 
 ### 7.1. Acceso Rápido en Windows (1-Click)
 
-En el directorio raíz se encuentran tres ejecutables por lotes (`.bat`):
+En el directorio raíz se encuentran cinco ejecutables por lotes (`.bat`):
 
 * **`EJECUTAR_QUANT_ARENA.bat`** *(Recomendado para uso diario)*:
-  1. Descarga datos vivos de mercado y tasas de financiación desde Binance sin credenciales.
-  2. Evalúa las posiciones activas: ejecuta salidas por Stop Loss o Take Profit 2 y eleva el SL a Break-Even si se alcanzó el TP1.
-  3. Escanea el universo de 10 criptomonedas y genera nuevas órdenes de alta convicción respetando el límite de 5 a 6 posiciones.
-  4. Genera el informe visual actualizado y abre automáticamente `reports\dashboard\index.html` en el navegador.
-* **`CONSOLA_COMANDOS.bat`**: Abre un terminal interactivo de comandos con el entorno virtual activado y los comandos `qa` preconfigurados.
-* **`REINICIAR_DESDE_CERO.bat`**: Reinicia de forma segura todos los libros contables (`user_trades.jsonl`, `user_spot.jsonl`, `user_capital.jsonl`) a un balance limpio de **$1,000 USD**.
+  1. Descarga datos vivos de mercado y tasas de financiación (`BTCUSDT`, `ETHUSDT`, `SOLUSDT`, `SUIUSDT`) desde Binance sin credenciales.
+  2. Evalúa posiciones abiertas en **Autopilot 4H**, **Sniper 1H** y **Spot M6.5**, aplicando cierres parciales/totales, trailing stops y protección `sl_spot`.
+  3. Escanea la cesta `CRUISE_ELITE` (`BTCUSDT`, `ETHUSDT`, `SOLUSDT`, `SUIUSDT`) respetando `heat <= 25%` y margen acumulado `<= 85%`.
+  4. Genera `reports\dashboard\index.html` y lo abre automáticamente en el navegador.
+* **`MONITOR_EN_VIVO.bat`**: Ejecuta `qa agent watch` en bucle continuo con prevención de suspensión en Windows (`anti_sleep.py`).
+* **`CONSOLA_COMANDOS.bat`**: Abre una consola con el entorno virtual activado y los comandos `qa` preconfigurados.
+* **`REINICIAR_DESDE_CERO.bat`**: Reinicia de forma segura todos los ledgers (`user_trades.jsonl`, `user_sniper.jsonl`, `user_spot.jsonl`, `user_capital.jsonl`, `trader_memory.jsonl`, `ai_brain_state.json`, `telegram_sent_signals.json`) a un balance limpio de **$1,000 USD** (`qa capital hard-reset`).
+* **`SUBIR_A_GITHUB.bat`**: Sincroniza con `git pull --rebase --autostash origin main` y sube cambios a GitHub.
 
 ---
 
@@ -479,6 +467,12 @@ El binario `qa` ofrece un conjunto exhaustivo de subcomandos organizados por dom
 ```bash
 # Ejecutar un ciclo completo del agente en vivo y regenerar el dashboard
 qa agent run
+
+# Modo vigilancia continua (loop)
+qa agent watch
+
+# Configurar Telegram en .env de forma guiada
+qa agent setup-telegram
 ```
 
 #### B. Gestión Patrimonial y Capital
@@ -492,6 +486,9 @@ qa capital set --amount 1000 --note "Aporte inicial de pruebas"
 # Registrar un depósito o retiro adicional de capital
 qa capital add --amount 500 --note "Inyección de liquidez"
 qa capital add --amount -200 --note "Retiro de beneficios"
+
+# Reinicio completo seguro de libros y cachés
+qa capital hard-reset --amount 1000
 ```
 
 #### C. Auditoría y Operaciones Manuales
@@ -520,8 +517,9 @@ qa data verify
 
 #### E. Investigación Cuantitativa y Backtesting
 ```bash
-# Ejecutar la rejilla de hipótesis pre-registradas (H1, H2, H3) sobre datos In-Sample
-qa research run
+# Ejecutar simulación multi-horizonte / Cruise PRO (módulos qa.research)
+python -m qa.research.cruise_pro_runner
+python -m qa.research.multi_horizon_runner
 
 # Generar reporte estadístico formal anti-sobreajuste (DSR, PBO, White Reality Check)
 qa stats report
@@ -535,10 +533,10 @@ qa forward run
 ### 7.3. Modos de Ejecución Detallados
 
 #### 1. Modo Backtesting Riguroso
-El motor vectorizado (`src/qa/backtest/engine.py`) opera con semántica estricta $t+1$: la señal generada con información al cierre del día $t$ entra en vigor en el retorno de $t+1$. Cada ensayo se registra de manera obligatoria e inmutable en `ledger/trials.duckdb` con hash de configuración y datos. Las pruebas calculan el impacto del deslizamiento por participación y comisiones completas.
+El motor vectorizado (`src/qa/backtest/engine.py`) y los runners M6 (`cruise_pro_runner.py`, `multi_horizon_runner.py`, `backtest_runner.py`) operan sin *look-ahead bias* alineando velas diarias estrictamente cerradas. Cada ensayo se registra en `ledger/trials.duckdb` con hash de configuración y datos.
 
 #### 2. Modo Paper Trading Autónomo (Tiempo Real)
-En este modo, el agente consulta los precios de mercado en tiempo real. Aplica el filtro $R:R \ge 2.0\text{x}$, calcula el tamaño óptimo de la posición según el riesgo máximo del $1.5\%$ y gestiona la activación de órdenes programadas y el arrastre de Stop Loss a Break-Even.
+En este modo, el agente consulta precios en tiempo real, aplica el filtro $R:R \ge 2.0\text{x}$, valida el *Discipline Gate* (noticias, heat, circuit breaker), dimensiona el riesgo sobre equity vivo (`heat <= 25%`, margen `<= 85%`) y ejecuta la gestión parcial correspondiente a cada motor (`25%/75%` en 4H, `50%/50%` en 1H, `30%/40%/30%` en Spot).
 
 #### 3. Modo Producción / Live Trading: Clarificación Arquitectónica
 Por razones de gobernanza, seguridad y mitigación de fallas sistémicas, el repositorio **excluye de forma deliberada el envío de órdenes con dinero real a través de APIs autenticadas**. Los módulos de trading autenticado (`ccxt`, `python-binance`, claves de API privadas) son rechazados por pruebas estáticas de análisis sintáctico (AST). Cualquier transición a un entorno de ejecución real requiere puentes externos de ejecución segregados que lean el libro inmutable `ledger/user_trades.jsonl`, preservando el núcleo analítico como un entorno protegido e incorruptible.

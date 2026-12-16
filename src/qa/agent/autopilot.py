@@ -27,7 +27,13 @@ except ImportError:
     import qa._pandas_compat as pd
 
 from qa.agent.brain import evaluar_setup_con_ia
-from qa.agent.capital import load_costs, open_risk_usd, realized_pnl_usd
+from qa.agent.capital import (
+    load_capital,
+    load_costs,
+    net_contributed,
+    open_risk_usd,
+    realized_pnl_usd,
+)
 from qa.agent.geometry import (
     adaptive_risk_pct,
     anti_wick_trailing_sl,
@@ -54,6 +60,18 @@ BLACKLIST = ["ZECUSDT", "XRPUSDT"]
 BASE_RISK_PCT = 0.035  # 3.5% base de patrimonio (CRUISE PRO)
 MAX_PORTFOLIO_HEAT_PCT = 25.0  # Techo expandido al 25.0%
 MIN_RR_NETO = 2.0
+
+
+def _parse_leverage(lev: Any, default: float = 4.0) -> float:
+    try:
+        val = float(str(lev or f"{default}x").lower().replace("x", "").strip())
+        return val if val > 0 else default
+    except (ValueError, TypeError):
+        return default
+
+
+def _price_decimals(px: float) -> int:
+    return 4 if px < 10 else 2
 
 
 def compute_momentum_ranking(
@@ -83,25 +101,26 @@ def compute_momentum_ranking(
     ranking_list: list[dict[str, Any]] = []
 
     for rank_idx, s in enumerate(sorted_syms):
+        weight_val: float
         if rank_idx == 0:
-            w = 0.40
+            weight_val = 0.40
             role = "🥇 Líder Absoluto (Top 1)"
         elif rank_idx in (1, 2):
-            w = 0.25
+            weight_val = 0.25
             role = f"🥈 Seguidor (Top {rank_idx + 1})"
         else:
-            w = 0.10
+            weight_val = 0.10
             role = "4️⃣ Rezagado (Top 4)"
 
-        weights[s] = w
+        weights[s] = weight_val
         ranking_list.append({
             "asset": s,
             "rank": rank_idx + 1,
             "score_30d": round(scores[s], 3),
-            "weight": w,
-            "weight_pct": f"{int(w * 100)}%",
+            "weight": weight_val,
+            "weight_pct": f"{int(weight_val * 100)}%",
             "role": role,
-            "sizing_factor": round(w / 0.25, 2),
+            "sizing_factor": round(weight_val / 0.25, 2),
         })
 
     return {
@@ -492,7 +511,7 @@ def gestionar_y_ejecutar(
     max_open_ops: int = 6,
     live_prices: dict[str, float] | None = None,
     funding_rates: dict[str, float] | None = None,
-    news_headlines: list[str] | None = None,
+    news_headlines: list[Any] | None = None,
 ) -> dict[str, Any]:
     """Gestiona posiciones abiertas de Futuros con cierre parcial del 50% en TP1 y trailing
     stop protector Anti-Wick, y abre nuevas oportunidades con dimensionamiento dinámico
@@ -535,7 +554,7 @@ def gestionar_y_ejecutar(
 
         # A) Si es una orden PROGRAMADA A FUTURO esperando ejecución
         if order_state == "PENDING_FUTURE":
-            target_px = float(target_entry)
+            target_px = float(target_entry or 0.0)
             activar = (px <= target_px) if is_long else (px >= target_px)
             if activar:
                 update_trade(
@@ -553,8 +572,12 @@ def gestionar_y_ejecutar(
                 entry_px = target_px
             continue
 
-        # Seguimiento en caliente de excursiones MFE y MAE en R (Claude Trading Skills)
+        # Seguimiento en caliente de excursiones MFE, MAE y Peak R (Claude Trading Skills)
+        prev_mfe = float(t.get("mfe_r", 0.0))
+        prev_mae = float(t.get("mae_r", 0.0))
+        prev_peak = float(t.get("peak_r", 0.0))
         update_live_excursions(t, px)
+        excursions_persisted = False
 
         # Obtener ATR actual para trailing stop dinámico anti-wick
         atr_trade = float(t.get("atr14") or 0.0)
@@ -568,21 +591,36 @@ def gestionar_y_ejecutar(
                 atr_trade = px * 0.02
 
         # B) Si es una orden ACTIVA: Gestionar Salidas (TP2, SL Anti-Wick y Piramidación)
-        # Trailing Estructural Anti-Mecha (Swing Low de 8 velas en 4H)
+        # Trailing Estructural Anti-Mecha (Swing Low/High de 8 velas en 4H)
         df_4h_sym = live_klines.get(sym, {}).get("4h")
+        nd_px = _price_decimals(entry_px if entry_px > 0 else px)
         if df_4h_sym is not None and len(df_4h_sym) >= 8:
-            swing_low_8 = float(df_4h_sym["low"].iloc[-8:].min())
-            if is_long and swing_low_8 > sl:
-                sl = swing_low_8
-                update_trade(
-                    root,
-                    t["id"],
-                    updates={"sl": sl},
-                    note=(
-                        f"Trailing Stop Anti-Mecha elevado a {sl} (Swing Low 8 velas 4H)"
-                    ),
-                )
-                t["sl"] = sl
+            if is_long:
+                swing_low_8 = round(float(df_4h_sym["low"].iloc[-8:].min()), nd_px)
+                if swing_low_8 > sl and swing_low_8 < px:
+                    sl = swing_low_8
+                    update_trade(
+                        root,
+                        t["id"],
+                        updates={"sl": sl},
+                        note=(
+                            f"Trailing Stop Anti-Mecha elevado a {sl} (Swing Low 8 velas 4H)"
+                        ),
+                    )
+                    t["sl"] = sl
+            else:
+                swing_high_8 = round(float(df_4h_sym["high"].iloc[-8:].max()), nd_px)
+                if (sl <= 0 or swing_high_8 < sl) and swing_high_8 > px:
+                    sl = swing_high_8
+                    update_trade(
+                        root,
+                        t["id"],
+                        updates={"sl": sl},
+                        note=(
+                            f"Trailing Stop Anti-Mecha bajado a {sl} (Swing High 8 velas 4H)"
+                        ),
+                    )
+                    t["sl"] = sl
 
         # Piramidación Protectora a Riesgo Cero (+25% a >= +4.0R con SL garantizado >= +0.5R)
         is_pyramided = bool(t.get("pyramided", False))
@@ -593,7 +631,7 @@ def gestionar_y_ejecutar(
         unrealized_r = (
             (px - entry_px) / dist_sl_initial if is_long else (entry_px - px) / dist_sl_initial
         )
-        peak_r = max(float(t.get("peak_r", 0.0)), unrealized_r)
+        peak_r = round(max(prev_peak, unrealized_r), 2)
         t["peak_r"] = peak_r
         locked_r = (
             (sl - entry_px) / dist_sl_initial if is_long else (entry_px - sl) / dist_sl_initial
@@ -608,25 +646,39 @@ def gestionar_y_ejecutar(
         ):
             c4_series = df_4h_sym["close"].astype(float)
             e21_4h_val = float(c4_series.ewm(span=21, adjust=False).mean().iloc[-1])
+            last_high = float(df_4h_sym["high"].iloc[-1])
             last_low = float(df_4h_sym["low"].iloc[-1])
             last_close = float(df_4h_sym["close"].iloc[-1])
             last_open = float(df_4h_sym["open"].iloc[-1])
 
-            pullback_ema = last_low <= (e21_4h_val * 1.006)
-            bullish_reject = (last_close > last_open) and (last_close >= e21_4h_val)
+            if is_long:
+                pullback_ema = last_low <= (e21_4h_val * 1.006)
+                reject_ok = (last_close > last_open) and (last_close >= e21_4h_val)
+            else:
+                pullback_ema = last_high >= (e21_4h_val * 0.994)
+                reject_ok = (last_close < last_open) and (last_close <= e21_4h_val)
 
-            if pullback_ema and bullish_reject:
+            if pullback_ema and reject_ok:
                 size_init = float(t.get("size_usd", 0.0))
                 add_size = round(0.25 * size_init, 2)
                 add_entry_px = px
                 total_fees = (size_init + add_size) * 0.0007
                 target_profit = 0.5 * float(t.get("risk_usd", 25.0)) + total_fees
-                target_val = size_init + add_size + target_profit
                 denom = (size_init / entry_px) + (add_size / add_entry_px)
-                sl_zero_risk = round(target_val / denom, 2)
+                nd_pyr = _price_decimals(min(entry_px, add_entry_px))
+                if is_long:
+                    target_val = size_init + add_size + target_profit
+                    sl_zero_risk = round(target_val / denom, nd_pyr)
+                    new_sl = max(sl, sl_zero_risk)
+                else:
+                    target_val = size_init + add_size - target_profit
+                    sl_zero_risk = round(target_val / denom, nd_pyr)
+                    new_sl = min(sl, sl_zero_risk) if sl > 0 else sl_zero_risk
 
-                new_sl = max(sl, sl_zero_risk)
                 new_size = round(size_init + add_size, 2)
+                lev_num_t = _parse_leverage(t.get("leverage"), 4.0)
+                curr_margin = float(t.get("margin_usd") or (size_init / lev_num_t))
+                new_margin = round(curr_margin + (add_size / lev_num_t), 2)
                 update_trade(
                     root,
                     t["id"],
@@ -635,8 +687,11 @@ def gestionar_y_ejecutar(
                         "add_size_usd": add_size,
                         "add_entry_price": add_entry_px,
                         "size_usd": new_size,
+                        "margin_usd": new_margin,
                         "sl": new_sl,
                         "peak_r": peak_r,
+                        "mfe_r": t["mfe_r"],
+                        "mae_r": t["mae_r"],
                     },
                     note=(
                         f"🚀 PIRAMIDACIÓN PROTECTORA: +${add_size} USD @ {add_entry_px} (25%). "
@@ -646,15 +701,19 @@ def gestionar_y_ejecutar(
                 t["pyramided"] = True
                 t["add_size_usd"] = add_size
                 t["size_usd"] = new_size
+                t["margin_usd"] = new_margin
                 t["sl"] = new_sl
                 sl = new_sl
+                excursions_persisted = True
                 notify_event(
                     "PYRAMID_EXECUTED",
                     {
                         "asset": sym,
+                        "price_now": add_entry_px,
+                        "new_sl": new_sl,
+                        "sl_blindado": new_sl,
                         "add_size_usd": add_size,
                         "new_size_usd": new_size,
-                        "sl_blindado": new_sl,
                     },
                 )
 
@@ -768,9 +827,16 @@ def gestionar_y_ejecutar(
                 }
             )
 
+            lev_num_t = _parse_leverage(t.get("leverage"), 4.0)
+            curr_margin = float(t.get("margin_usd") or (size_curr / lev_num_t))
+            remaining_margin = (
+                round(curr_margin * (remaining_size / size_curr), 2) if size_curr > 0 else 0.0
+            )
+
             updates_dict: dict[str, Any] = {
                 "tp1_hit": True,
                 "size_usd": remaining_size,
+                "margin_usd": remaining_margin,
                 "partial_closed_size_usd": round(prev_closed_size + part_size, 2),
                 "partial_realized_pnl_usd": round(prev_part_pnl + pnl_net_part, 2),
                 "partial_fees_usd": round(prev_part_fees + fees_part, 2),
@@ -827,6 +893,21 @@ def gestionar_y_ejecutar(
                 )
                 t["sl"] = cand_sl
 
+        # Persistir cambios de MFE / MAE / Peak R solo si hubo cambio real
+        if not excursions_persisted and (
+            t["mfe_r"] != prev_mfe or t["mae_r"] != prev_mae or t["peak_r"] != prev_peak
+        ):
+            update_trade(
+                root,
+                t["id"],
+                updates={
+                    "mfe_r": t["mfe_r"],
+                    "mae_r": t["mae_r"],
+                    "peak_r": t["peak_r"],
+                },
+                note="Actualización telemetría MFE/MAE/PeakR",
+            )
+
     # Recargar tras cierres y actualizaciones
     trades = load_trades(root)
     open_trades = [t for t in trades if t.get("status") == "open"]
@@ -839,7 +920,11 @@ def gestionar_y_ejecutar(
         notify_event("HEAT_WARNING", {"heat_usd": heat_usd_actual, "heat_pct": heat_pct_actual})
 
     market_health = compute_market_health(live_klines, funding_rates)
-    circuit_breaker = check_circuit_breaker(trades, capital_total)
+    cap_records = load_capital(root)
+    starting_eq = net_contributed(cap_records) if cap_records else capital_total
+    if starting_eq <= 0:
+        starting_eq = capital_total
+    circuit_breaker = check_circuit_breaker(trades, capital_total, starting_equity=starting_eq)
     effective_max_heat_pct = min(
         MAX_PORTFOLIO_HEAT_PCT, float(market_health.get("max_heat_pct", 25.0))
     )
@@ -900,6 +985,9 @@ def gestionar_y_ejecutar(
             if df_4h_s is not None and len(df_4h_s) >= 5
             else px_real * 0.97
         )
+        news_titles = (
+            [getattr(n, "title", str(n)) for n in news_headlines] if news_headlines else None
+        )
         ai_eval = evaluar_setup_con_ia(
             symbol=s,
             direction=sc_4h.get("direction", "LONG"),
@@ -908,10 +996,11 @@ def gestionar_y_ejecutar(
             swing_high=sw_high,
             swing_low=sw_low,
             btc_macro_bullish=btc_macro_bull,
-            news_headlines=news_headlines,
+            news_headlines=news_titles,
             klines_4h=df_4h_s,
             root=root,
             kronos_forecast=kronos_4h,
+            timeframe="4h",
         )
         sc_4h["ai_verdict"] = ai_eval
         sc_4h["kronos_4h"] = kronos_4h
@@ -941,7 +1030,7 @@ def gestionar_y_ejecutar(
         and heat_pct_actual < effective_max_heat_pct
         and not circuit_breaker.get("is_halted", False)
     ):
-        preset_configs = [
+        preset_configs: list[dict[str, Any]] = [
             {"asset": "BTCUSDT", "tf": "4h", "lev": "5x", "ln": 5},
             {"asset": "ETHUSDT", "tf": "4h", "lev": "4x", "ln": 4},
             {"asset": "SOLUSDT", "tf": "4h", "lev": "4x", "ln": 4},
@@ -1109,7 +1198,10 @@ def gestionar_y_ejecutar(
 
             # TECHO INQUEBRANTABLE DE MARGEN REAL (MÁX 25% POR OPERACIÓN, ACUMULADO <= 85%)
             used_margin_4h = sum(
-                float(t.get("margin_usd") or (float(t.get("size_usd", 0.0)) / 4.0))
+                float(
+                    t.get("margin_usd")
+                    or (float(t.get("size_usd", 0.0)) / _parse_leverage(t.get("leverage"), 4.0))
+                )
                 for t in open_trades
             )
             margin_sizing = cap_margin_and_size(
@@ -1131,6 +1223,7 @@ def gestionar_y_ejecutar(
             riesgo_usd = margin_sizing["risk_usd"]
             kind = "future_long" if direction == "LONG" else "future_short"
 
+            ai_model_used = str(ai_eval.get("model_used", "Gemini"))
             trade_rec = open_trade(
                 root,
                 asset=sym,
@@ -1160,6 +1253,14 @@ def gestionar_y_ejecutar(
                 rr_ratio=rr_ratio,
                 thesis=thesis_txt,
                 ai_reasoning=ai_razon,
+                atr14=atr14,
+                dist_sl=geom["dist_sl"],
+                peak_r=0.0,
+                mfe_r=0.0,
+                mae_r=0.0,
+                ai_verdict=ai_verdict_tipo,
+                ai_confidence=ai_confianza,
+                ai_model=ai_model_used,
             )
             trade_rec["tp1"] = tp1
             trade_rec["tp2"] = tp2
@@ -1188,9 +1289,13 @@ def gestionar_y_ejecutar(
             trade_rec["ai_model"] = ai_eval.get("model_used", "Gemini")
 
             nuevas_abiertas.append(trade_rec)
+            open_trades.append(trade_rec)
             activos_abiertos.add(sym)
             slots_disponibles -= 1
             heat_usd_actual += riesgo_usd
+            heat_pct_actual = (
+                (heat_usd_actual / capital_total * 100.0) if capital_total > 0 else 0.0
+            )
 
             notify_event(
                 "ORDER_OPEN",
@@ -1211,6 +1316,8 @@ def gestionar_y_ejecutar(
                     "rr_ratio": rr_ratio,
                     "rr": f"{rr_neto:.1f}",
                     "score": score,
+                    "size_usd": tamano_usd,
+                    "margin_usd": margen_usd,
                     "risk_usd": riesgo_usd,
                     "risk_pct": risk_pct_adapt,
                     "thesis": thesis_txt,

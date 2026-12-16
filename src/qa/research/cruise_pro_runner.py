@@ -24,6 +24,7 @@ from qa.research.multi_horizon_runner import (
     ELITE_BASKET,
     _compute_metrics,
     fetch_or_load_klines,
+    filter_closed_daily_bars,
     simulate_marathon,
 )
 from qa.stats.metrics import max_drawdown, sharpe_ann, sortino_ann
@@ -46,7 +47,7 @@ def compute_30d_momentum_weights(
 
     # Retorno relativo rodante de 30 días: Close(t) / Close(t - 30)
     df_score = df_close / df_close.shift(window_days)
-    df_score = df_score.bfill().fillna(1.0)
+    df_score = df_score.ffill().fillna(1.0)
 
     # Filtrar desde 2024 en adelante
     start_ts = pd.Timestamp("2024-01-01", tz=UTC)
@@ -205,8 +206,8 @@ def simulate_cruise_pro(
         # 2. Evaluar apertura de nueva posición si no hay trade activo
         if active_trade is None and t >= 10:
             cur_time = row["open_time"]
-            d1_sub = df_1d[df_1d["open_time"] <= cur_time]
-            btc_sub = btc_1d[btc_1d["open_time"] <= cur_time]
+            d1_sub = filter_closed_daily_bars(df_1d, cur_time)
+            btc_sub = filter_closed_daily_bars(btc_1d, cur_time)
 
             macro_bull = True
             if len(btc_sub) >= 50:
@@ -237,12 +238,11 @@ def simulate_cruise_pro(
                 dist_sl = max(close_val - swing_low_8, close_val * 0.02)
                 sl = close_val - dist_sl
 
-                # Escalado por momentum si weight_series está activo
+                # Escalado por momentum si weight_series está activo (solo días ya cerrados)
                 w_factor = 1.0
                 if weight_series is not None:
-                    # Encontrar el peso a la fecha actual
-                    cur_ts = pd.Timestamp(cur_day, tz=UTC)
-                    matching_ts = weight_series.index[weight_series.index <= cur_ts]
+                    closed_mask = (weight_series.index + pd.Timedelta(days=1)) <= row["open_time"]
+                    matching_ts = weight_series.index[closed_mask]
                     if len(matching_ts) > 0:
                         w_val = float(weight_series.loc[matching_ts[-1]])
                         w_factor = w_val / 0.25

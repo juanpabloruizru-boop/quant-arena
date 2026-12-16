@@ -37,6 +37,7 @@ from qa.data.client import SPOT_BASE, BinancePublicClient
 from qa.data.klines import fetch_klines_paged, klines_frame
 from qa.data.paths import get_root
 from qa.features.indicators import rs_is_above_sma
+from qa.research.multi_horizon_runner import filter_closed_daily_bars
 from qa.stats.dsr import dsr_from_daily
 from qa.stats.metrics import (
     calmar,
@@ -292,7 +293,7 @@ def simulate_conquistador_asset(
             rs_above = None
             btc_macro_bull: bool | None = None
             if btc_df is not None:
-                btc_sub = btc_df[btc_df["open_time"] <= row["open_time"]]
+                btc_sub = filter_closed_daily_bars(btc_df, row["open_time"])
                 if len(btc_sub) >= 20 and len(sub_df) >= 20 and symbol != "BTCUSDT":
                     rs_above = rs_is_above_sma(sub_df["close"], btc_sub["close"], window=20)
                 if len(btc_sub) >= 30:
