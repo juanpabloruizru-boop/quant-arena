@@ -8,14 +8,17 @@ NaN durante el warmup (nunca se rellenan hacia atras).
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-try:
+if TYPE_CHECKING:
     import pandas as pd
-except ImportError:
-    import qa._pandas_compat as pd
+else:
+    try:
+        import pandas as pd
+    except ImportError:
+        import qa._pandas_compat as pd
 from numpy.typing import NDArray
 
 F64 = NDArray[np.float64]

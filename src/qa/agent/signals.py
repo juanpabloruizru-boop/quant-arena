@@ -13,14 +13,17 @@ watchlist solo alimenta vigilancia de riesgos (news.py).
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-try:
+if TYPE_CHECKING:
     import pandas as pd
-except ImportError:
-    import qa._pandas_compat as pd
+else:
+    try:
+        import pandas as pd
+    except ImportError:
+        import qa._pandas_compat as pd
 
 from qa.features.indicators import (
     daily_funding_from_events,

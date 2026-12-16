@@ -10,12 +10,15 @@ Reglas:
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-try:
+if TYPE_CHECKING:
     import pandas as pd
-except ImportError:
-    import qa._pandas_compat as pd
+else:
+    try:
+        import pandas as pd
+    except ImportError:
+        import qa._pandas_compat as pd
 
 from qa.data.client import JsonClient
 from qa.data.timestamps import assert_consistent_units, to_ms, to_utc_datetime

@@ -5,11 +5,14 @@ Si no (ej. Windows con Python 3.15 sin MSVC), recurre a ruamel.yaml (pure Python
 """
 from __future__ import annotations
 
+import importlib
 import sys
 from typing import Any, TextIO
 
+_orig_yaml: Any = None
+_HAS_PYYAML: bool = False
 try:
-    import yaml as _orig_yaml
+    _orig_yaml = importlib.import_module("yaml")
     _HAS_PYYAML = True
 except (ImportError, OSError):
     _orig_yaml = None

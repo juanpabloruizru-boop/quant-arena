@@ -8,12 +8,15 @@ Ninguna clave, ninguna orden: GET publicos con rate-limit del cliente M1.
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-try:
+if TYPE_CHECKING:
     import pandas as pd
-except ImportError:
-    import qa._pandas_compat as pd
+else:
+    try:
+        import pandas as pd
+    except ImportError:
+        import qa._pandas_compat as pd
 
 from qa.data.client import FAPI_BASE, SPOT_BASE, BinancePublicClient
 from qa.data.klines import klines_frame

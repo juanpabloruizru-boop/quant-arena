@@ -23,14 +23,17 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-try:
+if TYPE_CHECKING:
     import pandas as pd
-except ImportError:
-    import qa._pandas_compat as pd
+else:
+    try:
+        import pandas as pd
+    except ImportError:
+        import qa._pandas_compat as pd
 
 from qa.agent.brain import evaluar_setup_con_ia
 from qa.agent.capital import load_costs
