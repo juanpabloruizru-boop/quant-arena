@@ -42,46 +42,50 @@
   "BTCUSDT|SHORT|4H": {
     "veredicto": "ORDEN_LIMITE_PULLBACK",
     "confianza": 78,
-    "precio_entrada_sugerido": 45721.02,
-    "razonamiento": "Venta corta extendida -4.6% bajo EMA21. Esperar retroceso correctivo a 45721.02 para entrar con mejor R:R.",
-    "timestamp_utc": "2026-12-16T14:12:21+00:00",
+    "precio_entrada_sugerido": 45451.92,
+    "razonamiento": "Venta corta extendida -6.2% bajo EMA21. Esperar retroceso correctivo a 45451.92 para entrar con mejor R:R.",
+    "timestamp_utc": "2026-12-16T16:31:00+00:00",
     "symbol": "BTCUSDT",
     "direction": "SHORT",
     "model_used": "local_heuristics",
-    "timeframe": "4H"
+    "timeframe": "4H",
+    "fallback_note": "Fallback activo tras: HTTP 402: {\n  \"error\": {\n    \"code\": 402,\n    \"message\": \"Your prepayment credits are depleted. Please go to AI Studio at https://"
   },
   "ETHUSDT|SHORT|4H": {
     "veredicto": "ORDEN_LIMITE_PULLBACK",
     "confianza": 78,
-    "precio_entrada_sugerido": 1414.64,
-    "razonamiento": "Venta corta extendida -3.6% bajo EMA21. Esperar retroceso correctivo a 1414.64 para entrar con mejor R:R.",
-    "timestamp_utc": "2026-12-16T14:12:21+00:00",
+    "precio_entrada_sugerido": 1405.36,
+    "razonamiento": "Venta corta extendida -6.9% bajo EMA21. Esperar retroceso correctivo a 1405.36 para entrar con mejor R:R.",
+    "timestamp_utc": "2026-12-16T16:31:00+00:00",
     "symbol": "ETHUSDT",
     "direction": "SHORT",
     "model_used": "local_heuristics",
-    "timeframe": "4H"
+    "timeframe": "4H",
+    "fallback_note": "Fallback activo tras: HTTP 402: {\n  \"error\": {\n    \"code\": 402,\n    \"message\": \"Your prepayment credits are depleted. Please go to AI Studio at https://"
   },
   "SOLUSDT|SHORT|4H": {
-    "veredicto": "EJECUTAR_AHORA",
-    "confianza": 82,
-    "precio_entrada_sugerido": 54.96,
-    "razonamiento": "Presión bajista confirmada bajo EMA21 con momentum vendedor.",
-    "timestamp_utc": "2026-12-16T14:12:21+00:00",
+    "veredicto": "ORDEN_LIMITE_PULLBACK",
+    "confianza": 78,
+    "precio_entrada_sugerido": 56.06,
+    "razonamiento": "Venta corta extendida -4.8% bajo EMA21. Esperar retroceso correctivo a 56.06 para entrar con mejor R:R.",
+    "timestamp_utc": "2026-12-16T16:31:01+00:00",
     "symbol": "SOLUSDT",
     "direction": "SHORT",
     "model_used": "local_heuristics",
-    "timeframe": "4H"
+    "timeframe": "4H",
+    "fallback_note": "Fallback activo tras: HTTP 402: {\n  \"error\": {\n    \"code\": 402,\n    \"message\": \"Your prepayment credits are depleted. Please go to AI Studio at https://"
   },
   "SUIUSDT|SHORT|4H": {
     "veredicto": "ORDEN_LIMITE_PULLBACK",
     "confianza": 78,
-    "precio_entrada_sugerido": 0.5519,
-    "razonamiento": "Venta corta extendida -5.9% bajo EMA21. Esperar retroceso correctivo a 0.5519 para entrar con mejor R:R.",
-    "timestamp_utc": "2026-12-16T14:12:21+00:00",
+    "precio_entrada_sugerido": 0.5488,
+    "razonamiento": "Venta corta extendida -6.1% bajo EMA21. Esperar retroceso correctivo a 0.5488 para entrar con mejor R:R.",
+    "timestamp_utc": "2026-12-16T16:31:02+00:00",
     "symbol": "SUIUSDT",
     "direction": "SHORT",
     "model_used": "local_heuristics",
-    "timeframe": "4H"
+    "timeframe": "4H",
+    "fallback_note": "Fallback activo tras: HTTP 402: {\n  \"error\": {\n    \"code\": 402,\n    \"message\": \"Your prepayment credits are depleted. Please go to AI Studio at https://"
   },
   "BTCUSDT|SHORT|1H": {
     "veredicto": "EJECUTAR_AHORA",
@@ -90,6 +94,18 @@
     "razonamiento": "Presión bajista confirmada bajo EMA21 con momentum vendedor.",
     "timestamp_utc": "2026-12-16T14:22:08+00:00",
     "symbol": "BTCUSDT",
+    "direction": "SHORT",
+    "model_used": "local_heuristics",
+    "timeframe": "1H",
+    "fallback_note": "Fallback activo tras: HTTP 402: {\n  \"error\": {\n    \"code\": 402,\n    \"message\": \"Your prepayment credits are depleted. Please go to AI Studio at https://"
+  },
+  "SUIUSDT|SHORT|1H": {
+    "veredicto": "EJECUTAR_AHORA",
+    "confianza": 82,
+    "precio_entrada_sugerido": 0.5182,
+    "razonamiento": "Presión bajista confirmada bajo EMA21 con momentum vendedor.",
+    "timestamp_utc": "2026-12-16T16:31:07+00:00",
+    "symbol": "SUIUSDT",
     "direction": "SHORT",
     "model_used": "local_heuristics",
     "timeframe": "1H",
