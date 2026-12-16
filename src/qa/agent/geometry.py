@@ -14,6 +14,7 @@ Convenciones de comisiones (fuente: config/costs.yaml, VERIFICADO 2026-10-27):
 from __future__ import annotations
 
 import math
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 DEFAULT_RISK_PCTS = (0.5, 1.0, 2.0)
@@ -386,4 +387,181 @@ def validate_pullback_entry(
     if px_val < current_price and (sl_price <= 0 or px_val > sl_price):
         return px_val
     return None
+
+
+def _parse_candle_dt(val: Any) -> datetime | None:
+    if val is None:
+        return None
+    if hasattr(val, "to_pydatetime"):
+        val = val.to_pydatetime()
+    if isinstance(val, datetime):
+        return val.replace(tzinfo=UTC) if val.tzinfo is None else val.astimezone(UTC)
+    inner = getattr(val, "_dt", None)
+    if isinstance(inner, datetime):
+        return inner.replace(tzinfo=UTC) if inner.tzinfo is None else inner.astimezone(UTC)
+    try:
+        dt = datetime.fromisoformat(str(val).replace("Z", "+00:00"))
+        return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+    except Exception:
+        return None
+
+
+def get_last_closed_candle_ts(df: Any) -> str:
+    """Devuelve el timestamp UTC ISO de la última vela cerrada de un DataFrame OHLCV."""
+    if df is None or getattr(df, "empty", True):
+        return ""
+    cols = list(getattr(df, "columns", []))
+    now_dt = datetime.now(UTC)
+
+    ts_list: list[Any]
+    if "close_time" in cols:
+        close_vals: list[Any] = df["close_time"].to_list()
+        closed_dts = [
+            dt
+            for val in close_vals
+            if (dt := _parse_candle_dt(val)) is not None and dt <= now_dt
+        ]
+        if closed_dts:
+            return closed_dts[-1].isoformat()
+        ts_list = close_vals
+    elif "open_time" in cols:
+        ts_list = df["open_time"].to_list()
+    else:
+        ts_list = list(df.index)
+
+    if not ts_list:
+        return ""
+    last_dt = _parse_candle_dt(ts_list[-1])
+    return last_dt.isoformat() if last_dt is not None else str(ts_list[-1])
+
+
+def is_new_closed_candle(
+    df: Any,
+    existing_trade: dict[str, Any],
+    tf_hours: int = 4,
+) -> tuple[bool, str]:
+    """Verifica que haya cerrado al menos una nueva vela desde la última entrada/adición."""
+    last_ts = get_last_closed_candle_ts(df)
+    if not last_ts:
+        return False, ""
+    last_dt = _parse_candle_dt(last_ts)
+
+    prev_candle_raw = existing_trade.get("last_added_candle_ts")
+    if prev_candle_raw:
+        if str(prev_candle_raw) == last_ts:
+            return False, last_ts
+        prev_dt = _parse_candle_dt(prev_candle_raw)
+        if last_dt is not None and prev_dt is not None:
+            return (last_dt > prev_dt), last_ts
+        return str(prev_candle_raw) != last_ts, last_ts
+
+    # Fallback para trades legacy sin last_added_candle_ts: comparar cierre de vela vs apertura
+    opened_raw = existing_trade.get("activated_at") or existing_trade.get("ts_utc")
+    opened_dt = _parse_candle_dt(opened_raw)
+    if last_dt is None or opened_dt is None:
+        return False, last_ts
+
+    cols = list(getattr(df, "columns", []))
+    candle_close_dt = (
+        last_dt
+        if "close_time" in cols
+        else (last_dt + timedelta(hours=tf_hours) - timedelta(milliseconds=1))
+    )
+    return (candle_close_dt > opened_dt), last_ts
+
+
+def consolidate_averaged_position(
+    old_size_usd: float,
+    old_margin_usd: float,
+    old_entry: float,
+    old_sl: float,
+    direction: str,
+    add_size_usd: float,
+    add_margin_usd: float,
+    add_entry: float,
+    add_sl: float,
+    tp1_hit: bool = False,
+    tp2_hit: bool = False,
+    existing_tp1: float = 0.0,
+    existing_tp2: float = 0.0,
+    sl_buffer: float = 0.70,
+) -> dict[str, Any]:
+    """Consolida una posición abierta y una adición ponderada por unidades reales."""
+    old_sz = float(old_size_usd)
+    add_sz = float(add_size_usd)
+    new_size_usd = round(old_sz + add_sz, 2)
+    new_margin_usd = round(float(old_margin_usd) + float(add_margin_usd), 2)
+
+    qty_old = old_sz / float(old_entry) if old_entry > 0 else 0.0
+    qty_add = add_sz / float(add_entry) if add_entry > 0 else 0.0
+    total_qty = qty_old + qty_add
+    raw_avg_entry = (new_size_usd / total_qty) if total_qty > 0 else float(add_entry)
+    nd = 4 if raw_avg_entry < 10 else 2
+    new_avg_entry = round(raw_avg_entry, nd)
+
+    raw_lev = (new_size_usd / new_margin_usd) if new_margin_usd > 0 else 5.0
+    effective_lev = max(5, min(20, int(round(raw_lev))))
+
+    is_long = "SHORT" not in str(direction).strip().upper()
+    max_sl_dist = new_avg_entry * (float(sl_buffer) / float(effective_lev))
+    step_nd = 10.0 ** (-nd)
+
+    cands = [float(s) for s in (old_sl, add_sl) if float(s) > 0]
+    if is_long:
+        anti_liq_floor = new_avg_entry - max_sl_dist
+        cand_sl = max(cands) if cands else anti_liq_floor
+        safe_sl = max(cand_sl, anti_liq_floor)
+        new_sl = round(safe_sl, nd)
+        if new_sl < new_avg_entry and (new_avg_entry - new_sl) / new_avg_entry > (
+            float(sl_buffer) / effective_lev
+        ):
+            new_sl = round(new_sl + step_nd, nd)
+    else:
+        anti_liq_ceil = new_avg_entry + max_sl_dist
+        cand_sl = min(cands) if cands else anti_liq_ceil
+        safe_sl = min(cand_sl, anti_liq_ceil)
+        new_sl = round(safe_sl, nd)
+        if new_sl > new_avg_entry and (new_sl - new_avg_entry) / new_avg_entry > (
+            float(sl_buffer) / effective_lev
+        ):
+            new_sl = round(new_sl - step_nd, nd)
+
+    sl_on_loss_side = (is_long and new_sl < new_avg_entry) or (
+        not is_long and new_sl > new_avg_entry
+    )
+    if sl_on_loss_side:
+        risk_dist = abs(new_avg_entry - new_sl)
+        new_risk_usd = round(new_size_usd * (risk_dist / new_avg_entry), 2)
+    else:
+        risk_dist = max(abs(float(add_entry) - float(add_sl)), new_avg_entry * 0.015)
+        new_risk_usd = 0.0
+
+    calc_tp1 = round(
+        new_avg_entry + 2.0 * risk_dist if is_long else new_avg_entry - 2.0 * risk_dist, nd
+    )
+    calc_tp2 = round(
+        new_avg_entry + 3.5 * risk_dist if is_long else new_avg_entry - 3.5 * risk_dist, nd
+    )
+    calc_tp3 = round(
+        new_avg_entry + 5.0 * risk_dist if is_long else new_avg_entry - 5.0 * risk_dist, nd
+    )
+
+    tp1 = round(float(existing_tp1), nd) if (tp1_hit and existing_tp1 > 0) else calc_tp1
+    tp2 = round(float(existing_tp2), nd) if (tp2_hit and existing_tp2 > 0) else calc_tp2
+    tp3 = calc_tp3
+
+    return {
+        "size_usd": new_size_usd,
+        "margin_usd": new_margin_usd,
+        "entry_price": new_avg_entry,
+        "sl": new_sl,
+        "leverage": f"{effective_lev}x",
+        "leverage_num": effective_lev,
+        "tp1": tp1,
+        "tp2": tp2,
+        "tp3": tp3,
+        "dist_sl": round(risk_dist, nd),
+        "risk_usd": new_risk_usd,
+        "rr_neto": round(abs(tp3 - new_avg_entry) / max(1e-9, risk_dist), 2),
+    }
 

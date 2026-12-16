@@ -137,13 +137,12 @@ def format_trade_signal(trade: dict[str, Any]) -> str:
 
     if dist_sl > 0:
         nd_calc = 4 if entry < 10 else 2
-        m1, m2, m3 = (1.8, 3.0, 4.5) if is_1h else (2.0, 3.5, 5.0)
         if tp1 <= 0:
-            tp1 = round(entry + m1 * dist_sl if is_long else entry - m1 * dist_sl, nd_calc)
+            tp1 = round(entry + 2.0 * dist_sl if is_long else entry - 2.0 * dist_sl, nd_calc)
         if tp2 <= 0:
-            tp2 = round(entry + m2 * dist_sl if is_long else entry - m2 * dist_sl, nd_calc)
+            tp2 = round(entry + 3.5 * dist_sl if is_long else entry - 3.5 * dist_sl, nd_calc)
         if tp3 <= 0:
-            tp3 = round(entry + m3 * dist_sl if is_long else entry - m3 * dist_sl, nd_calc)
+            tp3 = round(entry + 5.0 * dist_sl if is_long else entry - 5.0 * dist_sl, nd_calc)
 
     rr_val = trade.get("rr_neto") or trade.get("rr_neto_inicial") or 3.0
     try:
@@ -187,10 +186,17 @@ def format_trade_signal(trade: dict[str, Any]) -> str:
             f"🎯 <b>TP3 (Runner 30%):</b> ${tp3:,.{nd}f}\n\n"
         )
     elif is_1h:
-        tp_block = (
-            f"🎯 <b>TP1 (Parcial 50%):</b> ${tp1:,.{nd}f} (+1.8R)\n"
-            f"🎯 <b>TP2 (Objetivo 50% remanente):</b> ${tp2:,.{nd}f} (+3.0R)\n\n"
-        )
+        if tp3 > 0:
+            tp_block = (
+                f"🎯 <b>TP1 (Parcial 25%):</b> ${tp1:,.{nd}f} (+2.0R)\n"
+                f"🎯 <b>TP2 (Parcial 35%):</b> ${tp2:,.{nd}f} (+3.5R)\n"
+                f"🎯 <b>TP3 (Runner 40%):</b> ${tp3:,.{nd}f} (+5.0R)\n\n"
+            )
+        else:
+            tp_block = (
+                f"🎯 <b>TP1 (Parcial 50%):</b> ${tp1:,.{nd}f} (+1.8R)\n"
+                f"🎯 <b>TP2 (Objetivo 50% remanente):</b> ${tp2:,.{nd}f} (+3.0R)\n\n"
+            )
     else:
         tp_block = (
             f"🎯 <b>TP1 (Parcial 25%):</b> ${tp1:,.{nd}f} (+2.0R)\n"
@@ -313,8 +319,8 @@ def notify_event(event_type: str, data: dict[str, Any]) -> None:
             header = f"<b>🎯 ORDEN PROGRAMADA (MAKER): {asset} ({tf})</b>\n\n"
 
         tp3 = float(data.get("tp3", 0.0))
-        tp1_lbl = "50% Parcial" if tf == "1H" else "25% Parcial"
-        if tf == "1H" or tp3 <= 0:
+        if tp3 <= 0:
+            tp1_lbl = "50% Parcial" if tf == "1H" else "25% Parcial"
             tp_lines = (
                 f"• <b>TP1 ({tp1_lbl}):</b> ${tp1:,.4f}\n"
                 f"• <b>TP2 (Final de Ciclo):</b> ${tp2:,.4f}\n"
@@ -374,6 +380,28 @@ def notify_event(event_type: str, data: dict[str, Any]) -> None:
             f"• <b>Corredor Remanente (40%):</b> ${rem_size:.2f} USD\n"
             f"• <b>Stop Loss Asegurado:</b> ${new_sl:,.4f}\n"
             f"<i>Runner 40% en busca del objetivo final +5.0R.</i>"
+        )
+
+    elif event_type == "POSITION_AVERAGED":
+        title = "➕ Posición Promediada (CIO)"
+        asset = data.get("asset", "")
+        kind = str(data.get("kind", "")).upper()
+        add_cnt = int(data.get("additions_count", 1))
+        add_px = float(data.get("add_price", 0.0))
+        new_avg = float(data.get("new_avg_entry", 0.0))
+        new_sz = float(data.get("new_size_usd", 0.0))
+        new_mg = float(data.get("new_margin_usd", 0.0))
+        lev = str(data.get("leverage", "5x"))
+        new_sl = float(data.get("sl", 0.0))
+        nd = 4 if (0 < new_avg < 10) else 2
+        msg = (
+            f"<b>➕ POSICIÓN PROMEDIADA / ESCALADA: {asset}</b>\n\n"
+            f"• <b>Dirección / Apalancamiento:</b> {kind} ({lev})\n"
+            f"• <b>Adición #{add_cnt}:</b> ejecutada @ ${add_px:,.{nd}f}\n"
+            f"• <b>Nuevo Precio Promedio:</b> ${new_avg:,.{nd}f}\n"
+            f"• <b>Tamaño Consolidado:</b> ${new_sz:,.2f} USD "
+            f"(Margen ${new_mg:,.2f} USD)\n"
+            f"• <b>Stop Loss Blindado:</b> ${new_sl:,.{nd}f}"
         )
 
     elif event_type == "PYRAMID_EXECUTED":

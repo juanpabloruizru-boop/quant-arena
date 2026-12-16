@@ -143,7 +143,6 @@ def test_sniper_simultaneous_signals_never_exceed_85pct_margin(
 
     # Pre-poblar un trade Sniper abierto con $650 de margen (65% de $1,000),
     # dejando solo $200 libres hasta el techo del 85% ($850).
-    monkeypatch.setattr("qa.agent.sniper.MAX_SNIPER_POSITIONS", 3)
     open_sniper_trade(
         tmp_path,
         asset="BTCUSDT",

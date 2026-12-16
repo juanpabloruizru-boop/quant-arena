@@ -379,4 +379,5 @@ def test_evaluar_y_gestionar_sniper_e2e(tmp_ledger_root: Path) -> None:
     )
     assert res["status"] == "ok"
     assert "equity_status" in res
-    assert len(res["open_trades"]) <= 2
+    used_m = sum(float(t.get("margin_usd") or 0.0) for t in res["open_trades"])
+    assert used_m <= 850.01

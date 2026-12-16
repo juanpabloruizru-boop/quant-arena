@@ -224,8 +224,10 @@ def test_format_trade_signal_tp_percentages_match_engine() -> None:
     assert "TP3" in msg_4h
 
     msg_1h = format_trade_signal({**base_trade, "timeframe": "1h", "tag": "SNIPER_1H"})
-    assert "50%" in msg_1h
-    assert "TP3" not in msg_1h
+    assert "25%" in msg_1h
+    assert "35%" in msg_1h
+    assert "40%" in msg_1h
+    assert "TP3" in msg_1h
 
     msg_spot = format_trade_signal(
         {**base_trade, "kind": "spot", "timeframe": "1w", "tag": "SPOT_M65"}

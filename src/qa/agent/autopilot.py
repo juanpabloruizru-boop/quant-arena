@@ -42,7 +42,10 @@ from qa.agent.geometry import (
     anti_wick_trailing_sl,
     cap_margin_and_size,
     compute_dynamic_sizing_params,
+    consolidate_averaged_position,
     fee_roundtrip,
+    get_last_closed_candle_ts,
+    is_new_closed_candle,
     validate_pullback_entry,
 )
 from qa.agent.kronos_oracle import (
@@ -593,7 +596,7 @@ def gestionar_y_ejecutar(
     root: Path,
     live_klines: dict[str, dict[str, pd.DataFrame]],
     capital_total: float = 1000.0,
-    max_open_ops: int = 6,
+    max_open_ops: int | None = None,
     live_prices: dict[str, float] | None = None,
     funding_rates: dict[str, float] | None = None,
     news_headlines: list[Any] | None = None,
@@ -1022,7 +1025,6 @@ def gestionar_y_ejecutar(
     # Recargar tras cierres y actualizaciones
     trades = load_trades(root)
     open_trades = [t for t in trades if t.get("status") == "open"]
-    activos_abiertos = {t["asset"] for t in open_trades}
 
     # 3. VERIFICAR PORTFOLIO HEAT ACTUAL (Exposure Coach & Circuit Breaker)
     heat_usd_actual = sum(open_risk_usd(ot) or 0.0 for ot in open_trades)
@@ -1097,12 +1099,61 @@ def gestionar_y_ejecutar(
         cand_sl = float(cand_geom["sl"])
         ensemble_4h = combine_kronos_timesfm(kronos_4h, timesfm_4h, cand_dir, px_real, cand_sl)
 
+        existing_ot = next((ot for ot in open_trades if ot.get("asset") == s), None)
+        last_closed_ts_4h = get_last_closed_candle_ts(df_4h_s)
+        avg_block_reason: str | None = None
+        existing_pos_ctx: dict[str, Any] | None = None
+        if existing_ot is not None:
+            ex_dir = "SHORT" if existing_ot.get("kind") == "future_short" else "LONG"
+            if ex_dir != cand_dir:
+                avg_block_reason = "OPPOSITE_DIR_BLOCKED"
+            elif existing_ot.get("order_state") == "PENDING_FUTURE":
+                avg_block_reason = "PENDING_ORDER_EXISTS"
+            else:
+                new_candle_ok, last_closed_ts_4h = is_new_closed_candle(
+                    df_4h_s, existing_ot, tf_hours=4
+                )
+                if not new_candle_ok:
+                    avg_block_reason = "SAME_CANDLE_COOLDOWN"
+                else:
+                    ex_entry = float(existing_ot.get("entry_price") or px_real)
+                    ex_sz = float(existing_ot.get("size_usd") or 0.0)
+                    ex_lev = _parse_leverage(existing_ot.get("leverage"), 4.0)
+                    ex_mg = float(existing_ot.get("margin_usd") or (ex_sz / ex_lev))
+                    unr_pct = (
+                        (
+                            ((px_real / ex_entry - 1.0) * 100.0)
+                            if ex_dir == "LONG"
+                            else ((1.0 - px_real / ex_entry) * 100.0)
+                        )
+                        if ex_entry > 0
+                        else 0.0
+                    )
+                    existing_pos_ctx = {
+                        "direction": ex_dir,
+                        "entry_price": ex_entry,
+                        "size_usd": ex_sz,
+                        "margin_usd": ex_mg,
+                        "unrealized_pnl_pct": round(unr_pct, 2),
+                        "additions_count": int(existing_ot.get("additions_count") or 0),
+                    }
+
         veto_tail, veto_reason = should_hard_veto_tail_risk(
             timesfm_4h, cand_dir, px_real, cand_sl
         )
-        if veto_tail:
-            logger.info("[AUTOPILOT][VETO] %s (%s): %s", s, cand_dir, veto_reason)
+        if avg_block_reason is not None or px_real <= 0:
             ai_eval: dict[str, Any] = {
+                "veredicto": "VETAR_TRAMPA",
+                "conviction_tier": "BAJA",
+                "confianza": 0,
+                "precio_entrada_sugerido": None,
+                "razonamiento": avg_block_reason or "SIN_DATOS_PRECIO",
+                "model_used": "averaging_guard",
+                "avg_blocked": True,
+            }
+        elif veto_tail:
+            logger.info("[AUTOPILOT][VETO] %s (%s): %s", s, cand_dir, veto_reason)
+            ai_eval = {
                 "veredicto": "VETAR_TRAMPA",
                 "conviction_tier": "BAJA",
                 "confianza": 0,
@@ -1139,11 +1190,13 @@ def gestionar_y_ejecutar(
                 kronos_forecast=kronos_4h,
                 timeframe="4h",
                 timesfm_context=ensemble_4h,
+                existing_position=existing_pos_ctx,
             )
         sc_4h["ai_verdict"] = ai_eval
         sc_4h["kronos_4h"] = kronos_4h
         sc_4h["timesfm_4h"] = timesfm_4h
         sc_4h["timesfm_ensemble"] = ensemble_4h
+        sc_4h["last_closed_ts"] = last_closed_ts_4h
         scores_dict[s] = sc_4h
 
         # Filtrar micro-ruido: restringir a marcos mayores swing (4h y 1d)
@@ -1162,13 +1215,16 @@ def gestionar_y_ejecutar(
             sc_tf["kronos_4h"] = kronos_4h
             sc_tf["timesfm_4h"] = timesfm_4h
             sc_tf["timesfm_ensemble"] = ensemble_4h
+            sc_tf["last_closed_ts"] = last_closed_ts_4h
             candidates_pool.append(sc_tf)
 
     nuevas_abiertas: list[dict[str, Any]] = []
-    slots_disponibles = max_open_ops - len(open_trades)
+    slots_disponibles: int | None = (
+        (max_open_ops - len(open_trades)) if max_open_ops is not None else None
+    )
 
     if (
-        slots_disponibles > 0
+        (slots_disponibles is None or slots_disponibles > 0)
         and heat_pct_actual < effective_max_heat_pct
         and not circuit_breaker.get("is_halted", False)
     ):
@@ -1180,10 +1236,8 @@ def gestionar_y_ejecutar(
         ]
 
         for p_cfg in preset_configs:
-            if slots_disponibles <= 0:
-                break
             sym = p_cfg["asset"]
-            if sym in activos_abiertos or sym in BLACKLIST:
+            if sym in BLACKLIST:
                 continue
 
             px = prices.get(sym, 0.0)
@@ -1207,10 +1261,27 @@ def gestionar_y_ejecutar(
             atr14 = float(cand.get("atr14", px * 0.02))
             nd = 4 if px < 10 else 2
             ema21_val = float(cand.get("ema21", px))
+            last_candle_ts = str(
+                cand.get("last_closed_ts")
+                or get_last_closed_candle_ts(live_klines.get(sym, {}).get("4h"))
+            )
+
+            existing_trade = next((ot for ot in open_trades if ot.get("asset") == sym), None)
+            if existing_trade is None and slots_disponibles is not None and slots_disponibles <= 0:
+                continue
+            if existing_trade is not None:
+                ex_dir = "SHORT" if existing_trade.get("kind") == "future_short" else "LONG"
+                if ex_dir != direction or existing_trade.get("order_state") == "PENDING_FUTURE":
+                    continue
+                new_c_ok, last_candle_ts = is_new_closed_candle(
+                    live_klines.get(sym, {}).get("4h"), existing_trade, tf_hours=4
+                )
+                if not new_c_ok:
+                    continue
 
             # 1. DECISIÓN GOBERNADA POR GEMINI CIO Y FRENO TAIL_P20_BUF_05
             ai_eval = cand.get("ai_verdict") or scores_dict.get(sym, {}).get("ai_verdict") or {}
-            if ai_eval.get("tail_veto"):
+            if ai_eval.get("tail_veto") or ai_eval.get("avg_blocked"):
                 continue
 
             ai_verdict_tipo = str(ai_eval.get("veredicto", "EJECUTAR_AHORA")).upper().strip()
@@ -1367,6 +1438,8 @@ def gestionar_y_ejecutar(
                 news_items=news_headlines,
                 funding_rate=f_rate,
                 kronos_forecast=kronos_fc,
+                open_trades=open_trades,
+                account_equity=capital_total,
             )
             if not gate["gate_passed"]:
                 continue
@@ -1399,6 +1472,87 @@ def gestionar_y_ejecutar(
             margen_usd = margin_sizing["margin_usd"]
             riesgo_usd = margin_sizing["risk_usd"]
             kind = "future_long" if direction == "LONG" else "future_short"
+
+            if existing_trade is not None:
+                if ai_verdict_tipo == "ORDEN_LIMITE_PULLBACK" and valid_pullback is not None:
+                    continue
+                old_sz = float(existing_trade.get("size_usd") or 0.0)
+                old_lev = _parse_leverage(existing_trade.get("leverage"), 4.0)
+                old_mg = float(existing_trade.get("margin_usd") or (old_sz / old_lev))
+                old_entry = float(existing_trade.get("entry_price") or entry_px)
+                old_sl = float(existing_trade.get("sl") or sl)
+                cons = consolidate_averaged_position(
+                    old_size_usd=old_sz,
+                    old_margin_usd=old_mg,
+                    old_entry=old_entry,
+                    old_sl=old_sl,
+                    direction=direction,
+                    add_size_usd=tamano_usd,
+                    add_margin_usd=margen_usd,
+                    add_entry=px,
+                    add_sl=float(sl),
+                    tp1_hit=bool(existing_trade.get("tp1_hit", False)),
+                    tp2_hit=bool(existing_trade.get("tp2_hit", False)),
+                    existing_tp1=float(existing_trade.get("tp1") or 0.0),
+                    existing_tp2=float(existing_trade.get("tp2") or 0.0),
+                )
+                new_adds = int(existing_trade.get("additions_count") or 0) + 1
+                part_closed = float(existing_trade.get("partial_closed_size_usd") or 0.0)
+                avg_updates = {
+                    "entry_price": cons["entry_price"],
+                    "size_usd": cons["size_usd"],
+                    "initial_size_usd": round(cons["size_usd"] + part_closed, 2),
+                    "margin_usd": cons["margin_usd"],
+                    "leverage": cons["leverage"],
+                    "sl": cons["sl"],
+                    "tp": cons["tp3"],
+                    "tp1": cons["tp1"],
+                    "tp2": cons["tp2"],
+                    "tp3": cons["tp3"],
+                    "tp1_price": cons["tp1"],
+                    "tp2_price": cons["tp2"],
+                    "tp3_price": cons["tp3"],
+                    "dist_sl": cons["dist_sl"],
+                    "risk_usd": cons["risk_usd"],
+                    "rr_neto": cons["rr_neto"],
+                    "rr_ratio": f"1 : {cons['rr_neto']:.1f}",
+                    "conviction_tier": ai_conviction_tier,
+                    "additions_count": new_adds,
+                    "last_added_candle_ts": last_candle_ts,
+                }
+                update_trade(
+                    root,
+                    existing_trade["id"],
+                    updates=avg_updates,
+                    note=(
+                        f"➕ Adición #{new_adds} {direction} @ {px} (+${tamano_usd} USD). "
+                        f"Promedio {cons['entry_price']}, SL {cons['sl']}"
+                    ),
+                )
+                existing_trade.update(avg_updates)
+                heat_usd_actual = sum(open_risk_usd(ot) or 0.0 for ot in open_trades)
+                heat_pct_actual = (
+                    (heat_usd_actual / capital_total * 100.0) if capital_total > 0 else 0.0
+                )
+                notify_event(
+                    "POSITION_AVERAGED",
+                    {
+                        "asset": sym,
+                        "kind": kind,
+                        "additions_count": new_adds,
+                        "add_price": px,
+                        "add_size_usd": tamano_usd,
+                        "new_avg_entry": cons["entry_price"],
+                        "new_size_usd": cons["size_usd"],
+                        "new_margin_usd": cons["margin_usd"],
+                        "leverage": cons["leverage"],
+                        "sl": cons["sl"],
+                        "tp1": cons["tp1"],
+                        "tp2": cons["tp2"],
+                        "tp3": cons["tp3"],
+                    },
+                )
+                continue
 
             ai_model_used = str(ai_eval.get("model_used", "Gemini"))
             trade_rec = open_trade(
@@ -1439,6 +1593,8 @@ def gestionar_y_ejecutar(
                 ai_confidence=ai_confianza,
                 ai_model=ai_model_used,
                 conviction_tier=ai_conviction_tier,
+                additions_count=0,
+                last_added_candle_ts=last_candle_ts,
             )
             trade_rec["tp1"] = tp1
             trade_rec["tp2"] = tp2
@@ -1449,8 +1605,6 @@ def gestionar_y_ejecutar(
             trade_rec["rr_ratio"] = rr_ratio
             trade_rec["leverage"] = lev
             trade_rec["conviction_tier"] = ai_conviction_tier
-            trade_rec["margin_usd"] = margen_usd
-            trade_rec["risk_usd"] = riesgo_usd
             trade_rec["rr_neto"] = rr_neto
             trade_rec["entry_mode"] = mode
             trade_rec["order_state"] = order_state
@@ -1469,8 +1623,8 @@ def gestionar_y_ejecutar(
 
             nuevas_abiertas.append(trade_rec)
             open_trades.append(trade_rec)
-            activos_abiertos.add(sym)
-            slots_disponibles -= 1
+            if slots_disponibles is not None:
+                slots_disponibles -= 1
             heat_usd_actual += riesgo_usd
             heat_pct_actual = (
                 (heat_usd_actual / capital_total * 100.0) if capital_total > 0 else 0.0

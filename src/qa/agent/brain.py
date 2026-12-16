@@ -238,11 +238,19 @@ def _local_heuristics_verdict(
             }
 
 
-def _brain_cache_key(symbol: str, direction: str, timeframe: str = "4h") -> str:
-    """Construye la clave compuesta normalizada SYMBOL|DIRECTION|TIMEFRAME."""
+def _brain_cache_key(
+    symbol: str,
+    direction: str,
+    timeframe: str = "4h",
+    existing_position: dict[str, Any] | None = None,
+) -> str:
+    """Construye la clave compuesta normalizada SYMBOL|DIRECTION|TIMEFRAME[|AVG_N]."""
     sym = symbol.strip().upper()
     dir_u = direction.strip().upper()
     tf_u = (timeframe or "4h").strip().upper()
+    if existing_position is not None:
+        add_cnt = int(existing_position.get("additions_count") or 0)
+        return f"{sym}|{dir_u}|{tf_u}|AVG_{add_cnt}"
     return f"{sym}|{dir_u}|{tf_u}"
 
 
@@ -261,6 +269,7 @@ def evaluar_setup_con_ia(
     kronos_forecast: dict[str, Any] | None = None,
     timeframe: str = "4h",
     timesfm_context: dict[str, Any] | str | None = None,
+    existing_position: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Evalúa un setup cuantitativo con el Jefe de Mesa IA (Google Gemini REST nativo).
 
@@ -282,13 +291,13 @@ def evaluar_setup_con_ia(
     sym_u = symbol.strip().upper()
     dir_u = direction.strip().upper()
     tf_u = (timeframe or "4h").strip().upper()
-    cache_key = _brain_cache_key(sym_u, dir_u, tf_u)
+    cache_key = _brain_cache_key(sym_u, dir_u, tf_u, existing_position=existing_position)
 
     # 1. Verificar si hay un veredicto fresco en caché (clave compuesta; fallback seguro a legacy
-    #    solo si posee direction coincidente y mismo timeframe).
+    #    solo si es apertura nueva y posee direction coincidente y mismo timeframe).
     cached_raw = cache.get(cache_key)
     cached: dict[str, Any] | None = cached_raw if isinstance(cached_raw, dict) else None
-    if cached is None:
+    if cached is None and existing_position is None:
         legacy_raw = cache.get(sym_u)
         if isinstance(legacy_raw, dict):
             leg_dir = str(legacy_raw.get("direction") or "").strip().upper()
@@ -430,8 +439,29 @@ def evaluar_setup_con_ia(
         else "BAJISTA / INVIERNO CRIPTO (BTC < SMA200 1D)"
     )
 
+    existing_pos_block = ""
+    if existing_position is not None:
+        ep_dir = str(existing_position.get("direction") or direction).upper()
+        ep_entry = float(existing_position.get("entry_price") or 0.0)
+        ep_size = float(existing_position.get("size_usd") or 0.0)
+        ep_margin = float(existing_position.get("margin_usd") or 0.0)
+        ep_pnl = float(existing_position.get("unrealized_pnl_pct") or 0.0)
+        ep_adds = int(existing_position.get("additions_count") or 0)
+        nd_ep = 4 if (0 < ep_entry < 10) else 2
+        existing_pos_block = (
+            f"\n--- POSICIÓN ABIERTA ACTUAL (EVALUACIÓN DE PROMEDIADO / ESCALADO) ---\n"
+            f"ATENCIÓN CIO: Ya existe una posición abierta en {symbol}. Estás evaluando "
+            f"PROMEDIAR / ESCALAR esta posición existente (NO es una apertura nueva).\n"
+            f"Dirección Abierta: {ep_dir} | Entrada Promedio Actual: ${ep_entry:,.{nd_ep}f}\n"
+            f"Tamaño Nocional Actual: ${ep_size:,.2f} USD | Margen: ${ep_margin:,.2f} USD\n"
+            f"PnL Flotante No Realizado: {ep_pnl:+.2f}% | Adiciones Previas: {ep_adds}\n"
+            f"Regla Anti-Martingala: VETA con 'VETAR_TRAMPA' si la tesis original se invalidó "
+            f"o si añadir tamaño sería martingala ciega sin estructura técnica clara.\n"
+        )
+
     user_prompt = (
         f"{system_instruction}\n\n"
+        f"{existing_pos_block}"
         f"--- CONTEXTO TÉCNICO Y MACRO ---\n"
         f"Activo: {symbol}\n"
         f"Dirección Candidata: {direction}\n"

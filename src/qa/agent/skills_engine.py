@@ -235,9 +235,17 @@ def evaluate_discipline_gate(
     funding_rate: float | None = None,
     kronos_forecast: dict[str, Any] | None = None,
     max_extension_pct: float = 0.018,
+    open_trades: list[dict[str, Any]] | None = None,
+    account_equity: float | None = None,
 ) -> dict[str, Any]:
-    """Checklist Determinista de Pre-Trade antes de abrir cualquier posición."""
+    """Checklist Determinista de Pre-Trade antes de abrir o promediar una posición."""
     reasons: list[str] = []
+
+    if open_trades is not None and account_equity is not None and account_equity > 0:
+        from qa.agent.capital import open_risk_usd
+
+        total_risk_usd = sum(float(open_risk_usd(ot) or 0.0) for ot in open_trades)
+        current_heat_pct = (total_risk_usd / float(account_equity)) * 100.0
 
     # 1. Techo de Exposición (Exposure Coach)
     exposure_allowed = (current_heat_pct + trade_risk_pct) <= (max_heat_allowed + 0.001)

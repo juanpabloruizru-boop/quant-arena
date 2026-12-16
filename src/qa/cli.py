@@ -375,18 +375,23 @@ def agent_run() -> None:
         root,
         live["klines"],
         capital_total=capital_autopilot,
-        max_open_ops=6,
         live_prices=live_spot_prices,
         funding_rates=funding_dict,
         news_headlines=news_items,
     )
 
     # 2. EJECUCIÓN AUTÓNOMA MOTOR 2: SNIPER INTRADÍA (1H - STOCKBEE / VCP)
+    from qa.agent.sniper import compute_sniper_live_equity
+
+    sniper_live_cap = compute_sniper_live_equity(
+        root / "ledger" / "user_sniper.jsonl", base_capital=1000.0
+    )
     sniper_res = evaluar_y_gestionar_sniper(
         root,
         live["klines"],
         live_spot_prices,
-        starting_capital=1000.0,
+        starting_capital=sniper_live_cap,
+        base_capital=1000.0,
         news_items=news_items,
         funding_rates=funding_dict,
     )
