@@ -36,8 +36,10 @@ def filter_closed_daily_bars(df_1d: pd.DataFrame, cur_time: Any) -> pd.DataFrame
     if df_1d.empty:
         return df_1d
     if "close_time" in df_1d.columns:
-        return df_1d[df_1d["close_time"] <= cur_time]
-    return df_1d[(df_1d["open_time"] + pd.Timedelta(days=1)) <= cur_time]
+        res: pd.DataFrame = df_1d[df_1d["close_time"] <= cur_time]
+        return res
+    res_open: pd.DataFrame = df_1d[(df_1d["open_time"] + pd.Timedelta(days=1)) <= cur_time]
+    return res_open
 
 
 def get_cache_dir() -> Path:

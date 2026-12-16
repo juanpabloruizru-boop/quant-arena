@@ -532,8 +532,9 @@ def predict_kline_horizon(
     seed: int | None = None,
 ) -> dict[str, Any]:
     """Función principal de inferencia K-Line Kronos para horizonte de H velas."""
+    df_in = klines if klines is not None else pd.DataFrame()
     return _DEFAULT_PREDICTOR.predict(
-        df=klines,
+        df=df_in,
         symbol=symbol,
         timeframe=timeframe,
         horizon=horizon,

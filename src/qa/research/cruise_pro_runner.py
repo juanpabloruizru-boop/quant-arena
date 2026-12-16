@@ -57,12 +57,13 @@ def compute_30d_momentum_weights(
         ranks = row.rank(ascending=False, method="first")
         w: dict[str, float] = {}
         for sym, r in ranks.items():
+            sym_key = str(sym)
             if r == 1:
-                w[sym] = 0.40
+                w[sym_key] = 0.40
             elif r in (2, 3):
-                w[sym] = 0.25
+                w[sym_key] = 0.25
             else:
-                w[sym] = 0.10
+                w[sym_key] = 0.10
         return pd.Series(w)
 
     df_weights = df_score_active.apply(_rank_row, axis=1)
@@ -241,8 +242,9 @@ def simulate_cruise_pro(
                 # Escalado por momentum si weight_series está activo (solo días ya cerrados)
                 w_factor = 1.0
                 if weight_series is not None:
-                    closed_mask = (weight_series.index + pd.Timedelta(days=1)) <= row["open_time"]
-                    matching_ts = weight_series.index[closed_mask]
+                    cutoff_ts = pd.Timestamp(row["open_time"]) - pd.Timedelta(days=1)
+                    idx_dt = pd.DatetimeIndex(weight_series.index)
+                    matching_ts = weight_series.index[idx_dt <= cutoff_ts]
                     if len(matching_ts) > 0:
                         w_val = float(weight_series.loc[matching_ts[-1]])
                         w_factor = w_val / 0.25
