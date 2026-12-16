@@ -2,9 +2,9 @@
   "BTCUSDT": {
     "veredicto": "ORDEN_LIMITE_PULLBACK",
     "confianza": 78,
-    "precio_entrada_sugerido": 46177.51,
-    "razonamiento": "Venta corta extendida -3.7% bajo EMA21. Esperar retroceso correctivo a 46177.51 para entrar con mejor R:R.",
-    "timestamp_utc": "2026-12-16T01:26:45+00:00",
+    "precio_entrada_sugerido": 45721.02,
+    "razonamiento": "Venta corta extendida -3.6% bajo EMA21. Esperar retroceso correctivo a 45721.02 para entrar con mejor R:R.",
+    "timestamp_utc": "2026-12-16T12:55:05+00:00",
     "symbol": "BTCUSDT",
     "direction": "SHORT",
     "model_used": "local_heuristics"
@@ -12,9 +12,9 @@
   "ETHUSDT": {
     "veredicto": "EJECUTAR_AHORA",
     "confianza": 82,
-    "precio_entrada_sugerido": 1389.22,
+    "precio_entrada_sugerido": 1376.87,
     "razonamiento": "Presión bajista confirmada bajo EMA21 con momentum vendedor.",
-    "timestamp_utc": "2026-12-16T01:26:45+00:00",
+    "timestamp_utc": "2026-12-16T12:55:05+00:00",
     "symbol": "ETHUSDT",
     "direction": "SHORT",
     "model_used": "local_heuristics"
@@ -22,9 +22,9 @@
   "SOLUSDT": {
     "veredicto": "EJECUTAR_AHORA",
     "confianza": 82,
-    "precio_entrada_sugerido": 55.11,
+    "precio_entrada_sugerido": 55.34,
     "razonamiento": "Presión bajista confirmada bajo EMA21 con momentum vendedor.",
-    "timestamp_utc": "2026-12-16T01:26:45+00:00",
+    "timestamp_utc": "2026-12-16T12:55:05+00:00",
     "symbol": "SOLUSDT",
     "direction": "SHORT",
     "model_used": "local_heuristics"
@@ -32,9 +32,9 @@
   "SUIUSDT": {
     "veredicto": "ORDEN_LIMITE_PULLBACK",
     "confianza": 78,
-    "precio_entrada_sugerido": 0.5595,
-    "razonamiento": "Venta corta extendida -4.9% bajo EMA21. Esperar retroceso correctivo a 0.5595 para entrar con mejor R:R.",
-    "timestamp_utc": "2026-12-16T01:26:45+00:00",
+    "precio_entrada_sugerido": 0.5519,
+    "razonamiento": "Venta corta extendida -5.3% bajo EMA21. Esperar retroceso correctivo a 0.5519 para entrar con mejor R:R.",
+    "timestamp_utc": "2026-12-16T12:55:05+00:00",
     "symbol": "SUIUSDT",
     "direction": "SHORT",
     "model_used": "local_heuristics"
