@@ -110,5 +110,18 @@
     "model_used": "local_heuristics",
     "timeframe": "1H",
     "fallback_note": "Fallback activo tras: HTTP 402: {\n  \"error\": {\n    \"code\": 402,\n    \"message\": \"Your prepayment credits are depleted. Please go to AI Studio at https://"
+  },
+  "SUIUSDT|SHORT|1H|AVG_0": {
+    "veredicto": "EJECUTAR_AHORA",
+    "conviction_tier": "ALTA",
+    "confianza": 82,
+    "precio_entrada_sugerido": 0.5174,
+    "razonamiento": "Presión bajista confirmada bajo EMA21 con momentum vendedor.",
+    "timestamp_utc": "2026-12-16T18:07:39+00:00",
+    "symbol": "SUIUSDT",
+    "direction": "SHORT",
+    "model_used": "local_heuristics",
+    "timeframe": "1H",
+    "fallback_note": "Fallback activo tras: HTTP 402: {\n  \"error\": {\n    \"code\": 402,\n    \"message\": \"Your prepayment credits are depleted. Please go to AI Studio at https://"
   }
 }
