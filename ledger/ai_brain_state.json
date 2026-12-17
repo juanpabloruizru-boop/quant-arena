@@ -47,5 +47,44 @@
     "tranche": 1,
     "model_used": "local_heuristics",
     "fallback_note": "Fallback activo tras: HTTP 402: {\n  \"error\": {\n    \"code\": 402,\n    \"message\": \"Your prepayment credits are depleted. Please go to AI Studio at https://"
+  },
+  "BTCUSDT|SHORT|4H|AVG_0": {
+    "veredicto": "EJECUTAR_AHORA",
+    "conviction_tier": "ALTA",
+    "confianza": 82,
+    "precio_entrada_sugerido": 44865.53,
+    "razonamiento": "Presión bajista confirmada bajo EMA21 con momentum vendedor.",
+    "timestamp_utc": "2026-12-17T03:28:35+00:00",
+    "symbol": "BTCUSDT",
+    "direction": "SHORT",
+    "model_used": "local_heuristics",
+    "timeframe": "4H",
+    "fallback_note": "Fallback activo tras: HTTP 402: {\n  \"error\": {\n    \"code\": 402,\n    \"message\": \"Your prepayment credits are depleted. Please go to AI Studio at https://"
+  },
+  "ETHUSDT|SHORT|4H": {
+    "veredicto": "EJECUTAR_AHORA",
+    "conviction_tier": "ALTA",
+    "confianza": 82,
+    "precio_entrada_sugerido": 1393.91,
+    "razonamiento": "Presión bajista confirmada bajo EMA21 con momentum vendedor.",
+    "timestamp_utc": "2026-12-17T03:28:36+00:00",
+    "symbol": "ETHUSDT",
+    "direction": "SHORT",
+    "model_used": "local_heuristics",
+    "timeframe": "4H",
+    "fallback_note": "Fallback activo tras: HTTP 402: {\n  \"error\": {\n    \"code\": 402,\n    \"message\": \"Your prepayment credits are depleted. Please go to AI Studio at https://"
+  },
+  "SOLUSDT|SHORT|4H": {
+    "veredicto": "EJECUTAR_AHORA",
+    "conviction_tier": "ALTA",
+    "confianza": 82,
+    "precio_entrada_sugerido": 55.31,
+    "razonamiento": "Presión bajista confirmada bajo EMA21 con momentum vendedor.",
+    "timestamp_utc": "2026-12-17T03:28:37+00:00",
+    "symbol": "SOLUSDT",
+    "direction": "SHORT",
+    "model_used": "local_heuristics",
+    "timeframe": "4H",
+    "fallback_note": "Fallback activo tras: HTTP 402: {\n  \"error\": {\n    \"code\": 402,\n    \"message\": \"Your prepayment credits are depleted. Please go to AI Studio at https://"
   }
 }
