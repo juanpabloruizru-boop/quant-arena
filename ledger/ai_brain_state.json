@@ -1,11 +1,11 @@
 {
   "BTCUSDT|SHORT|4H": {
-    "veredicto": "ORDEN_LIMITE_PULLBACK",
+    "veredicto": "EJECUTAR_AHORA",
     "conviction_tier": "ALTA",
-    "confianza": 78,
-    "precio_entrada_sugerido": 45451.92,
-    "razonamiento": "Venta corta extendida -4.4% bajo EMA21. Esperar retroceso correctivo a 45451.92 para entrar con mejor R:R.",
-    "timestamp_utc": "2026-12-16T19:09:16+00:00",
+    "confianza": 82,
+    "precio_entrada_sugerido": 45194.22,
+    "razonamiento": "Presión bajista confirmada bajo EMA21 con momentum vendedor.",
+    "timestamp_utc": "2026-12-18T00:57:19+00:00",
     "symbol": "BTCUSDT",
     "direction": "SHORT",
     "model_used": "local_heuristics",
@@ -78,9 +78,9 @@
     "veredicto": "EJECUTAR_AHORA",
     "conviction_tier": "ALTA",
     "confianza": 82,
-    "precio_entrada_sugerido": 58.09,
+    "precio_entrada_sugerido": 56.47,
     "razonamiento": "Presión bajista confirmada bajo EMA21 con momentum vendedor.",
-    "timestamp_utc": "2026-12-17T21:04:51+00:00",
+    "timestamp_utc": "2026-12-18T00:57:20+00:00",
     "symbol": "SOLUSDT",
     "direction": "SHORT",
     "model_used": "local_heuristics",
@@ -137,6 +137,19 @@
     "direction": "LONG",
     "model_used": "local_heuristics",
     "timeframe": "1H",
+    "fallback_note": "Fallback activo tras: HTTP 402: {\n  \"error\": {\n    \"code\": 402,\n    \"message\": \"Your prepayment credits are depleted. Please go to AI Studio at https://"
+  },
+  "SUIUSDT|SHORT|4H": {
+    "veredicto": "EJECUTAR_AHORA",
+    "conviction_tier": "ALTA",
+    "confianza": 82,
+    "precio_entrada_sugerido": 0.5692,
+    "razonamiento": "Presión bajista confirmada bajo EMA21 con momentum vendedor.",
+    "timestamp_utc": "2026-12-18T00:57:20+00:00",
+    "symbol": "SUIUSDT",
+    "direction": "SHORT",
+    "model_used": "local_heuristics",
+    "timeframe": "4H",
     "fallback_note": "Fallback activo tras: HTTP 402: {\n  \"error\": {\n    \"code\": 402,\n    \"message\": \"Your prepayment credits are depleted. Please go to AI Studio at https://"
   }
 }
