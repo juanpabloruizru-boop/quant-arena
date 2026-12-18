@@ -151,5 +151,18 @@
     "model_used": "local_heuristics",
     "timeframe": "4H",
     "fallback_note": "Fallback activo tras: HTTP 402: {\n  \"error\": {\n    \"code\": 402,\n    \"message\": \"Your prepayment credits are depleted. Please go to AI Studio at https://"
+  },
+  "BTCUSDT|LONG|4H": {
+    "veredicto": "EJECUTAR_AHORA",
+    "conviction_tier": "MAXIMA",
+    "confianza": 85,
+    "precio_entrada_sugerido": 44067.76,
+    "razonamiento": "Setup de impulso/rebote alcista validado. Entrada activa recomendada.",
+    "timestamp_utc": "2026-12-18T13:15:29+00:00",
+    "symbol": "BTCUSDT",
+    "direction": "LONG",
+    "model_used": "local_heuristics",
+    "timeframe": "4H",
+    "fallback_note": "Fallback activo tras: HTTP 402: {\n  \"error\": {\n    \"code\": 402,\n    \"message\": \"Your prepayment credits are depleted. Please go to AI Studio at https://"
   }
 }
