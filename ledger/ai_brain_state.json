@@ -75,12 +75,12 @@
     "fallback_note": "Fallback activo tras: HTTP 402: {\n  \"error\": {\n    \"code\": 402,\n    \"message\": \"Your prepayment credits are depleted. Please go to AI Studio at https://"
   },
   "SOLUSDT|SHORT|4H": {
-    "veredicto": "EJECUTAR_AHORA",
+    "veredicto": "ORDEN_LIMITE_PULLBACK",
     "conviction_tier": "ALTA",
-    "confianza": 82,
-    "precio_entrada_sugerido": 59.19,
-    "razonamiento": "Presión bajista confirmada bajo EMA21 con momentum vendedor.",
-    "timestamp_utc": "2026-12-21T06:09:04+00:00",
+    "confianza": 78,
+    "precio_entrada_sugerido": 58.42,
+    "razonamiento": "Venta corta extendida -0.8% bajo EMA21. Esperar retroceso correctivo a 58.42 para entrar con mejor R:R.",
+    "timestamp_utc": "2026-12-21T22:57:29+00:00",
     "symbol": "SOLUSDT",
     "direction": "SHORT",
     "model_used": "local_heuristics",
